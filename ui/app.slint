@@ -698,94 +698,26 @@ export component AppWindow inherits Window {
                     }
 
                     // Status & crypto verification details below Output PDF
-                    Rectangle {
-                        height: root.output-pdf-crypto-details != "" ? 48px : 28px;
-                        border-radius: 4px;
-                        background: root.sign-status-error ? #fef2f2 : (!root.output-pdf-file-exists ? transparent : (root.output-pdf-key-valid ? #f0fdf4 : #fef2f2));
-                        border-width: 1px;
-                        border-color: root.sign-status-error ? #f87171 : (!root.output-pdf-file-exists ? Palette.border : (root.output-pdf-key-valid ? #86efac : #f87171));
-                        VerticalBox {
-                            padding-top: 4px;
-                            padding-bottom: 4px;
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 2px;
-                            HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                Text {
-                                    text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: root.sign-status-error ? #991b1b : (!root.output-pdf-file-exists ? Palette.foreground : (root.output-pdf-key-valid ? #166534 : #991b1b));
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                }
-                                if root.sign-status-error : Rectangle {
-                                    border-radius: 3px;
-                                    background: #fee2e2;
-                                    border-width: 1px;
-                                    border-color: #ef4444;
-                                    HorizontalBox {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        padding-top: 1px;
-                                        padding-bottom: 1px;
-                                        Text {
-                                            text: "✗ ERROR";
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            color: #b91c1c;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                                if !root.sign-status-error && root.output-pdf-file-exists && root.output-pdf-key-valid : Rectangle {
-                                    border-radius: 3px;
-                                    background: #dcfce7;
-                                    border-width: 1px;
-                                    border-color: #22c55e;
-                                    HorizontalBox {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        padding-top: 1px;
-                                        padding-bottom: 1px;
-                                        Text {
-                                            text: "✓ KEY VALID";
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            color: #15803d;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                                if !root.sign-status-error && root.output-pdf-file-exists && root.output-pdf-is-signed && !root.output-pdf-key-valid : Rectangle {
-                                    border-radius: 3px;
-                                    background: #fee2e2;
-                                    border-width: 1px;
-                                    border-color: #ef4444;
-                                    HorizontalBox {
-                                        padding-left: 6px;
-                                        padding-right: 6px;
-                                        padding-top: 1px;
-                                        padding-bottom: 1px;
-                                        Text {
-                                            text: "✗ KEY INVALID";
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            color: #b91c1c;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                            if root.output-pdf-crypto-details != "" : Text {
-                                text: root.output-pdf-crypto-details;
-                                font-size: 11px;
-                                color: Palette.foreground;
-                                overflow: elide;
-                            }
+                    VerticalBox {
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+                        padding-left: 0px;
+                        padding-right: 0px;
+                        spacing: 2px;
+                        Text {
+                            text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: root.sign-status-error ? #dc2626 : (!root.output-pdf-file-exists ? #64748b : (root.output-pdf-key-valid ? #16a34a : #dc2626));
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if !root.sign-status-error && root.output-pdf-crypto-details != "" : Text {
+                            text: root.output-pdf-crypto-details;
+                            font-size: 11px;
+                            color: !root.output-pdf-key-valid ? #b91c1c : #64748b;
+                            overflow: elide;
                         }
                     }
     }
