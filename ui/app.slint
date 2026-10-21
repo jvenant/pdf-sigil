@@ -144,14 +144,20 @@ export component AppWindow inherits Window {
                         // LEFT COLUMN: Settings & Stamp Preview
                         VerticalBox {
                             spacing: 8px;
-                            horizontal-stretch: 3;
+                            min-width: 480px;
+                            max-width: 700px;
+                            horizontal-stretch: 1;
+                            alignment: start;
 
-                            GroupBox {
-                                title: "Files & Cryptographic Key";
-                                vertical-stretch: 0;
+                            // Block 1: Input PDF & Verification Details
+                            Rectangle {
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                height: 84px;
                                 VerticalBox {
-                                    spacing: 6px;
                                     padding: 8px;
+                                    spacing: 6px;
                                     alignment: start;
 
                                     HorizontalBox {
@@ -175,7 +181,6 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Condensed crypto details below Input PDF
                                     VerticalBox {
                                         padding: 0px;
                                         spacing: 2px;
@@ -186,13 +191,26 @@ export component AppWindow inherits Window {
                                             color: root.input-pdf-has-error ? #dc2626 : (!root.input-pdf-is-signed ? Palette.foreground : (root.input-pdf-is-valid ? #16a34a : #dc2626));
                                             overflow: elide;
                                         }
-                                        if root.input-pdf-crypto-details != "" : Text {
-                                            text: root.input-pdf-crypto-details;
+                                        Text {
+                                            text: root.input-pdf-crypto-details != "" ? root.input-pdf-crypto-details : " ";
                                             font-size: 11px;
                                             color: root.input-pdf-has-error ? #b91c1c : Palette.foreground;
                                             overflow: elide;
                                         }
                                     }
+                                }
+                            }
+
+                            // Block 2: Private Key & Key Metadata
+                            Rectangle {
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                height: 118px;
+                                VerticalBox {
+                                    padding: 8px;
+                                    spacing: 6px;
+                                    alignment: start;
 
                                     HorizontalBox {
                                         height: 28px;
@@ -240,7 +258,6 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    // Complete key metadata & signer identity in high contrast
                                     VerticalBox {
                                         padding: 0px;
                                         spacing: 1px;
@@ -280,7 +297,7 @@ export component AppWindow inherits Window {
 
                             GroupBox {
                                 title: "Stamp Styles — Drag & Drop onto PDF Page (or Click to Change Style)";
-                                vertical-stretch: 1;
+                                vertical-stretch: 0;
                                 VerticalBox {
                                     spacing: 8px;
                                     padding: 4px;
@@ -332,71 +349,41 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    palette_grid := Rectangle {
-                                        vertical-stretch: 1;
-                                        horizontal-stretch: 1;
-                                        min-height: 220px;
-                                        background: transparent;
-
-                                        property <length> gap: 10px;
-                                        property <length> card-w: (self.width - self.gap) / 2;
-                                        property <length> card-h: (self.height - self.gap) / 2;
+                                    // 4 compact stamp style cards in a single horizontal row
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 8px;
+                                        height: 90px;
 
                                         for style_info[s_idx] in [
-                                            { label: "1. Full Metadata", col: 0, row: 0 },
-                                            { label: "2. Light (Name + Date)", col: 1, row: 0 },
-                                            { label: "3. Signature Only", col: 0, row: 1 },
-                                            { label: "4. Metadata Only", col: 1, row: 1 },
+                                            { label: "1. Full" },
+                                            { label: "2. Light" },
+                                            { label: "3. Signature" },
+                                            { label: "4. Metadata" },
                                         ] : Rectangle {
-                                            x: style_info.col * (palette_grid.card-w + palette_grid.gap);
-                                            y: style_info.row * (palette_grid.card-h + palette_grid.gap);
-                                            width: palette_grid.card-w;
-                                            height: palette_grid.card-h;
-                                            border-radius: 6px;
-                                            border-width: root.selected-stamp-style == s_idx ? 2.5px : (card_ta.has-hover ? 2px : 1px);
-                                            border-color: root.selected-stamp-style == s_idx ? #2563eb : (card_ta.has-hover ? #3b82f6 : #94a3b8);
-                                            background: #f8fafc;
-                                            drop-shadow-blur: card_ta.has-hover ? 8px : 3px;
-                                            drop-shadow-color: #00000026;
+                                            horizontal-stretch: 1;
+                                            border-radius: 4px;
+                                            border-width: root.selected-stamp-style == s_idx ? 2px : (card_ta.has-hover ? 1.5px : 1px);
+                                            border-color: root.selected-stamp-style == s_idx ? #2563eb : (card_ta.has-hover ? #3b82f6 : #cbd5e1);
+                                            background: root.selected-stamp-style == s_idx ? #eff6ff : #f8fafc;
                                             clip: true;
 
-                                            // Header strip with drag handle indicator
-                                            Rectangle {
-                                                x: 0px;
-                                                y: 0px;
-                                                width: 100%;
-                                                height: 22px;
-                                                background: root.selected-stamp-style == s_idx ? #dbeafe : #e2e8f0;
-                                                HorizontalBox {
-                                                    padding-top: 0px;
-                                                    padding-bottom: 0px;
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    Text {
-                                                        text: "⠿ " + style_info.label;
-                                                        font-size: 11px;
-                                                        font-weight: 700;
-                                                        color: root.selected-stamp-style == s_idx ? #1d4ed8 : #1e293b;
-                                                        vertical-alignment: center;
-                                                        horizontal-stretch: 1;
-                                                        overflow: elide;
-                                                    }
-                                                    Text {
-                                                        text: "Drag ➔";
-                                                        font-size: 10px;
-                                                        color: #475569;
-                                                        vertical-alignment: center;
-                                                    }
+                                            VerticalBox {
+                                                padding: 4px;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: style_info.label;
+                                                    font-size: 10px;
+                                                    font-weight: 700;
+                                                    color: root.selected-stamp-style == s_idx ? #1d4ed8 : #334155;
+                                                    horizontal-alignment: center;
+                                                    overflow: elide;
                                                 }
-                                            }
-
-                                            Image {
-                                                x: 6px;
-                                                y: 25px;
-                                                width: parent.width - 12px;
-                                                height: parent.height - 29px;
-                                                source: root.style-card-previews[s_idx];
-                                                image-fit: contain;
+                                                Image {
+                                                    source: root.style-card-previews[s_idx];
+                                                    image-fit: contain;
+                                                    vertical-stretch: 1;
+                                                }
                                             }
 
                                             card_ta := TouchArea {
@@ -442,11 +429,17 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Visible separation between left inputs and right preview
+                        Rectangle {
+                            width: 1px;
+                            background: Palette.border;
+                        }
+
                         // RIGHT COLUMN: Interactive Visual Page Positioner
                         GroupBox {
                             title: "PDF Page Preview (Drop Stamp Styles Here, Drag to Move, Corner to Resize, × to Delete)";
-                            horizontal-stretch: 2;
-                            min-width: 380px;
+                            min-width: 400px;
+                            horizontal-stretch: 4;
 
                             VerticalBox {
                                 spacing: 6px;
@@ -673,51 +666,59 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    HorizontalBox {
-                        spacing: 8px;
-                        Text {
-                            text: "Output PDF:";
-                            width: 125px;
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.output-pdf-path;
-                            placeholder-text: "Path for signed output PDF...";
-                            horizontal-stretch: 1;
-                            edited => { root.output-pdf-edited(); }
-                        }
-                        Button {
-                            text: "Browse...";
-                            clicked => { root.browse-output-pdf(); }
-                        }
-                        Button {
-                            text: "Sign & Stamp PDF";
-                            primary: true;
-                            clicked => { root.sign-pdf-clicked(); }
-                        }
-                    }
+                    // Block 3: Output PDF & Verification Status
+                    Rectangle {
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Palette.border;
+                        VerticalBox {
+                            padding: 8px;
+                            spacing: 6px;
+                            alignment: start;
 
-                    // Status & crypto verification details below Output PDF
-                    VerticalBox {
-                        padding-top: 2px;
-                        padding-bottom: 2px;
-                        padding-left: 0px;
-                        padding-right: 0px;
-                        spacing: 2px;
-                        Text {
-                            text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: root.sign-status-error ? #dc2626 : (!root.output-pdf-file-exists ? #64748b : (root.output-pdf-key-valid ? #16a34a : #dc2626));
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if !root.sign-status-error && root.output-pdf-crypto-details != "" : Text {
-                            text: root.output-pdf-crypto-details;
-                            font-size: 11px;
-                            color: !root.output-pdf-key-valid ? #b91c1c : #64748b;
-                            overflow: elide;
+                            HorizontalBox {
+                                spacing: 6px;
+                                Text {
+                                    text: "Output PDF:";
+                                    width: 110px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.output-pdf-path;
+                                    placeholder-text: "Path for signed output PDF...";
+                                    horizontal-stretch: 1;
+                                    edited => { root.output-pdf-edited(); }
+                                }
+                                Button {
+                                    text: "Browse...";
+                                    clicked => { root.browse-output-pdf(); }
+                                }
+                                Button {
+                                    text: "Sign & Stamp PDF";
+                                    primary: true;
+                                    clicked => { root.sign-pdf-clicked(); }
+                                }
+                            }
+
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: 2px;
+                                Text {
+                                    text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.sign-status-error ? #dc2626 : (!root.output-pdf-file-exists ? #64748b : (root.output-pdf-key-valid ? #16a34a : #dc2626));
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if !root.sign-status-error && root.output-pdf-crypto-details != "" : Text {
+                                    text: root.output-pdf-crypto-details;
+                                    font-size: 11px;
+                                    color: !root.output-pdf-key-valid ? #b91c1c : #64748b;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
     }

@@ -1,0 +1,23 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# PDF documents (inputs, outputs, test files)
+*.pdf
+
+# Signing keys and certificates
+signing_key*
+*.key
+*.pem
+*.pub
+*.asc
+*.gpg
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

@@ -1371,23 +1371,20 @@ fn update_input_pdf_crypto_info(app: &AppWindow) {
             app.set_input_pdf_is_valid(report.is_signed && report.signature_valid);
             app.set_input_pdf_has_error(report.is_signed && !report.signature_valid);
             if report.is_signed {
-                let badge = if report.signature_valid { "✓" } else { "✗" };
-                app.set_input_pdf_crypto_summary(
-                    format!(
-                        "{} {} | Signer: {} | Date: {} ({} p.)",
-                        badge, report.status_summary, report.signer, report.timestamp, report.page_count
-                    )
-                    .into(),
-                );
-                app.set_input_pdf_crypto_details(
-                    format!(
-                        "Key: {} ({}) | FP: {} | SHA-256: {}",
-                        report.key_format, report.algorithm, report.fingerprint, report.content_digest_hex
-                    )
-                    .into(),
-                );
+                let signer = if report.signer.is_empty() || report.signer == "-" {
+                    "Valid signer".to_string()
+                } else {
+                    report.signer
+                };
+                if report.signature_valid {
+                    app.set_input_pdf_crypto_summary(format!("✓ Valid signature • {} • {} page(s)", signer, report.page_count).into());
+                    app.set_input_pdf_crypto_details(format!("Key: {} ({}) • Fingerprint: {}", report.key_format, report.algorithm, report.fingerprint).into());
+                } else {
+                    app.set_input_pdf_crypto_summary(format!("✗ Invalid signature: {}", report.status_summary).into());
+                    app.set_input_pdf_crypto_details(format!("Key: {} ({}) • Fingerprint: {}", report.key_format, report.algorithm, report.fingerprint).into());
+                }
             } else {
-                app.set_input_pdf_crypto_summary(format!("Unsigned PDF ({} page(s) — no /Type /Sig)", report.page_count).into());
+                app.set_input_pdf_crypto_summary(format!("Unsigned PDF ({} page(s))", report.page_count).into());
                 app.set_input_pdf_crypto_details("".into());
             }
         }
