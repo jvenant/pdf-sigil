@@ -1,0 +1,967 @@
+import {
+    Button,
+    CheckBox,
+    ComboBox,
+    GroupBox,
+    HorizontalBox,
+    LineEdit,
+    Palette,
+    Slider,
+    VerticalBox,
+} from "std-widgets.slint";
+
+export struct VisualStampItem {
+    style-index: int,
+    x-pt: float,
+    y-pt: float,
+    w-pt: float,
+    h-pt: float,
+    img: image,
+}
+
+export component AppWindow inherits Window {
+    title: "PDF Sign — Cryptographic & Visual PDF Signer";
+    min-width: 1020px;
+    min-height: 740px;
+    preferred-width: 1120px;
+    preferred-height: 780px;
+
+    // --- Sign Tab Properties ---
+    in-out property <string> input-pdf-path: "";
+    in-out property <string> output-pdf-path: "";
+    in-out property <string> private-key-path: "";
+    in-out property <string> key-passphrase: "";
+    in-out property <string> signature-png-path: "";
+    in-out property <[string]> signature-png-labels: [];
+    in-out property <int> selected-png-index: 0;
+    in-out property <string> signer-name: "";
+
+    in-out property <string> detected-key-format: "Not loaded";
+    in-out property <string> detected-key-algo: "-";
+    in-out property <string> detected-key-fp: "-";
+
+    in-out property <int> placement-preset-index: 0;
+    in-out property <string> stamp-width-pt: "210";
+    in-out property <string> stamp-height-pt: "72";
+    in-out property <string> stamp-margin-pt: "24";
+    in-out property <string> stamp-custom-x-pt: "360";
+    in-out property <string> stamp-custom-y-pt: "24";
+    in-out property <float> stamp-bg-opacity: 85;
+
+    // Interactive Visual Page Canvas properties (in PDF points, origin at bottom-left)
+    in-out property <float> page-width-pt: 595.28;
+    in-out property <float> page-height-pt: 841.89;
+    in-out property <float> visual-stamp-x-pt: 361.28;
+    in-out property <float> visual-stamp-y-pt: 24.0;
+    in-out property <float> visual-stamp-w-pt: 210.0;
+    in-out property <float> visual-stamp-h-pt: 72.0;
+
+    in-out property <image> pdf-page-preview-image;
+    in-out property <bool> has-pdf-page-preview: false;
+    in-out property <bool> is-loading-pdf-preview: false;
+    in-out property <int> preview-page-index: 0;
+    in-out property <int> preview-page-count: 1;
+    in-out property <bool> current-page-has-custom-pos: false;
+
+    in-out property <[VisualStampItem]> page-stamps: [];
+    in-out property <int> selected-stamp-index: 0;
+    in-out property <int> selected-stamp-style: 0;
+
+    in-out property <image> stamp-preview-image;
+    in-out property <image> stamp-on-page-image;
+    in-out property <[image]> style-card-previews: [];
+    in-out property <[image]> style-on-page-images: [];
+    in-out property <string> sign-status-text: "Select a PDF, a private key, and a handwritten signature PNG to begin.";
+    in-out property <bool> sign-status-error: false;
+
+    // --- Condensed PDF Crypto Details (below Input PDF & Output PDF) ---
+    in-out property <string> input-pdf-crypto-summary: "No input PDF loaded.";
+    in-out property <string> input-pdf-crypto-details: "";
+    in-out property <bool> input-pdf-is-signed: false;
+    in-out property <bool> input-pdf-is-valid: false;
+    in-out property <bool> input-pdf-has-error: false;
+
+    in-out property <string> output-pdf-status-summary: "No output PDF specified.";
+    in-out property <string> output-pdf-crypto-details: "";
+    in-out property <bool> output-pdf-file-exists: false;
+    in-out property <bool> output-pdf-is-signed: false;
+    in-out property <bool> output-pdf-key-valid: false;
+
+    // --- KeyGen Tab Properties ---
+    in-out property <bool> show-keygen-popup: false;
+    in-out property <int> keygen-type-index: 0;
+    in-out property <string> keygen-signer-comment: "Alice Martin <alice@example.com>";
+    in-out property <string> keygen-passphrase: "";
+    in-out property <string> keygen-priv-out-path: "";
+    in-out property <string> keygen-pub-out-path: "";
+    in-out property <string> keygen-status-text: "Generate a new signing keypair (OpenSSH, PEM/PKCS#8, or OpenPGP).";
+    in-out property <bool> keygen-status-error: false;
+
+    // --- Callbacks ---
+    callback browse-input-pdf();
+    callback browse-output-pdf();
+    callback browse-private-key();
+    callback browse-signature-png();
+    callback select-png-index(int);
+    callback remove-current-png();
+    callback reload-key-and-preview();
+    callback refresh-preview();
+    callback input-pdf-edited();
+    callback output-pdf-edited();
+    callback placement-edited();
+    callback select-stamp-style(int);
+    callback drop-new-stamp(int, float, float);
+    callback add-stamp-clicked();
+    callback remove-stamp-at(int);
+    callback page-pointer-down(float, float, float, bool);
+    callback page-pointer-moved(float, float, bool);
+    callback prev-preview-page();
+    callback next-preview-page();
+    callback toggle-sync-page-to-first(bool);
+    callback sign-pdf-clicked();
+
+    callback browse-keygen-priv-out();
+    callback generate-keypair-clicked();
+
+    // Internal drag state for the visual page canvas
+    in-out property <bool> is-resizing-stamp: false;
+    in-out property <bool> shift-pressed: false;
+
+    // Internal drag state for dragging a stamp style from the palette onto the page
+    property <bool> is-dragging-palette: false;
+    property <int> dragging-palette-style: 0;
+    property <length> palette-drag-x: 0px;
+    property <length> palette-drag-y: 0px;
+
+    VerticalBox {
+        padding: 10px;
+        spacing: 8px;
+
+                    HorizontalBox {
+                        spacing: 12px;
+                        vertical-stretch: 1;
+
+                        // LEFT COLUMN: Settings & Stamp Preview
+                        VerticalBox {
+                            spacing: 8px;
+                            horizontal-stretch: 3;
+
+                            GroupBox {
+                                title: "Files & Cryptographic Key";
+                                vertical-stretch: 0;
+                                VerticalBox {
+                                    spacing: 6px;
+                                    padding: 8px;
+                                    alignment: start;
+
+                                    HorizontalBox {
+                                        height: 28px;
+                                        padding: 0px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Input PDF:";
+                                            width: 110px;
+                                            vertical-alignment: center;
+                                        }
+                                        LineEdit {
+                                            text <=> root.input-pdf-path;
+                                            placeholder-text: "Path to input PDF document...";
+                                            horizontal-stretch: 1;
+                                            edited => { root.input-pdf-edited(); }
+                                        }
+                                        Button {
+                                            text: "Browse...";
+                                            clicked => { root.browse-input-pdf(); }
+                                        }
+                                    }
+
+                                    // Condensed crypto details below Input PDF
+                                    VerticalBox {
+                                        padding: 0px;
+                                        spacing: 2px;
+                                        Text {
+                                            text: root.input-pdf-crypto-summary;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: root.input-pdf-has-error ? #dc2626 : (!root.input-pdf-is-signed ? Palette.foreground : (root.input-pdf-is-valid ? #16a34a : #dc2626));
+                                            overflow: elide;
+                                        }
+                                        if root.input-pdf-crypto-details != "" : Text {
+                                            text: root.input-pdf-crypto-details;
+                                            font-size: 11px;
+                                            color: root.input-pdf-has-error ? #b91c1c : Palette.foreground;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        height: 28px;
+                                        padding: 0px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Private Key:";
+                                            width: 110px;
+                                            vertical-alignment: center;
+                                        }
+                                        LineEdit {
+                                            text <=> root.private-key-path;
+                                            placeholder-text: "OpenSSH (id_ed25519), PEM/PKCS#8 (.pem), or GPG (.asc/.gpg)...";
+                                            horizontal-stretch: 1;
+                                            edited => { root.reload-key-and-preview(); }
+                                        }
+                                        Button {
+                                            text: "Browse...";
+                                            clicked => { root.browse-private-key(); }
+                                        }
+                                        Button {
+                                            text: "Generate...";
+                                            clicked => { root.show-keygen-popup = true; }
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        height: 28px;
+                                        padding: 0px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Key Passphrase:";
+                                            width: 110px;
+                                            vertical-alignment: center;
+                                        }
+                                        LineEdit {
+                                            text <=> root.key-passphrase;
+                                            input-type: password;
+                                            placeholder-text: "Optional passphrase (if private key is encrypted)";
+                                            horizontal-stretch: 1;
+                                        }
+                                        Button {
+                                            text: "Load Key";
+                                            clicked => { root.reload-key-and-preview(); }
+                                        }
+                                    }
+
+                                    // Complete key metadata & signer identity in high contrast
+                                    VerticalBox {
+                                        padding: 0px;
+                                        spacing: 1px;
+                                        alignment: start;
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Signer: " + (root.signer-name != "" ? root.signer-name : "-");
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Palette.foreground;
+                                            }
+                                            Text {
+                                                text: "•";
+                                                font-size: 11px;
+                                                color: Palette.foreground;
+                                            }
+                                            Text {
+                                                text: "Key: " + root.detected-key-format + " (" + root.detected-key-algo + ")";
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Palette.foreground;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Fingerprint: " + root.detected-key-fp;
+                                            font-size: 11px;
+                                            color: Palette.foreground;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            GroupBox {
+                                title: "Stamp Styles — Drag & Drop onto PDF Page (or Click to Change Style)";
+                                vertical-stretch: 1;
+                                VerticalBox {
+                                    spacing: 8px;
+                                    padding: 4px;
+
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "Signature PNG:";
+                                            width: 140px;
+                                            vertical-alignment: center;
+                                        }
+                                        ComboBox {
+                                            model: root.signature-png-labels;
+                                            current-index <=> root.selected-png-index;
+                                            horizontal-stretch: 1;
+                                            enabled: root.signature-png-labels.length > 0;
+                                            selected => { root.select-png-index(root.selected-png-index); }
+                                        }
+                                        Button {
+                                            text: "+ Add PNG(s)...";
+                                            clicked => { root.browse-signature-png(); }
+                                        }
+                                        if root.selected-png-index > 0 : Button {
+                                            text: "Remove";
+                                            clicked => { root.remove-current-png(); }
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "Background Opacity:";
+                                            width: 140px;
+                                            vertical-alignment: center;
+                                        }
+                                        Slider {
+                                            minimum: 0;
+                                            maximum: 100;
+                                            value <=> root.stamp-bg-opacity;
+                                            horizontal-stretch: 1;
+                                            changed => { root.refresh-preview(); }
+                                        }
+                                        Text {
+                                            text: Math.round(root.stamp-bg-opacity) + "%";
+                                            width: 48px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    palette_grid := Rectangle {
+                                        vertical-stretch: 1;
+                                        horizontal-stretch: 1;
+                                        min-height: 220px;
+                                        background: transparent;
+
+                                        property <length> gap: 10px;
+                                        property <length> card-w: (self.width - self.gap) / 2;
+                                        property <length> card-h: (self.height - self.gap) / 2;
+
+                                        for style_info[s_idx] in [
+                                            { label: "1. Full Metadata", col: 0, row: 0 },
+                                            { label: "2. Light (Name + Date)", col: 1, row: 0 },
+                                            { label: "3. Signature Only", col: 0, row: 1 },
+                                            { label: "4. Metadata Only", col: 1, row: 1 },
+                                        ] : Rectangle {
+                                            x: style_info.col * (palette_grid.card-w + palette_grid.gap);
+                                            y: style_info.row * (palette_grid.card-h + palette_grid.gap);
+                                            width: palette_grid.card-w;
+                                            height: palette_grid.card-h;
+                                            border-radius: 6px;
+                                            border-width: root.selected-stamp-style == s_idx ? 2.5px : (card_ta.has-hover ? 2px : 1px);
+                                            border-color: root.selected-stamp-style == s_idx ? #2563eb : (card_ta.has-hover ? #3b82f6 : #94a3b8);
+                                            background: #f8fafc;
+                                            drop-shadow-blur: card_ta.has-hover ? 8px : 3px;
+                                            drop-shadow-color: #00000026;
+                                            clip: true;
+
+                                            // Header strip with drag handle indicator
+                                            Rectangle {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: 100%;
+                                                height: 22px;
+                                                background: root.selected-stamp-style == s_idx ? #dbeafe : #e2e8f0;
+                                                HorizontalBox {
+                                                    padding-top: 0px;
+                                                    padding-bottom: 0px;
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    Text {
+                                                        text: "⠿ " + style_info.label;
+                                                        font-size: 11px;
+                                                        font-weight: 700;
+                                                        color: root.selected-stamp-style == s_idx ? #1d4ed8 : #1e293b;
+                                                        vertical-alignment: center;
+                                                        horizontal-stretch: 1;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: "Drag ➔";
+                                                        font-size: 10px;
+                                                        color: #475569;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            Image {
+                                                x: 6px;
+                                                y: 25px;
+                                                width: parent.width - 12px;
+                                                height: parent.height - 29px;
+                                                source: root.style-card-previews[s_idx];
+                                                image-fit: contain;
+                                            }
+
+                                            card_ta := TouchArea {
+                                                mouse-cursor: MouseCursor.grab;
+
+                                                pointer-event(ev) => {
+                                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                                        root.dragging-palette-style = s_idx;
+                                                        root.is-dragging-palette = false;
+                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
+                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
+                                                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                                                        if (root.is-dragging-palette) {
+                                                            root.is-dragging-palette = false;
+                                                            if (root.palette-drag-x >= canvas_area.absolute-position.x
+                                                                && root.palette-drag-y >= canvas_area.absolute-position.y) {
+                                                                root.drop-new-stamp(
+                                                                    s_idx,
+                                                                    (((root.palette-drag-x - page_sheet.absolute-position.x) / 1px) / canvas_area.scale-factor),
+                                                                    root.page-height-pt - (((root.palette-drag-y - page_sheet.absolute-position.y) / 1px) / canvas_area.scale-factor)
+                                                                );
+                                                            }
+                                                        } else {
+                                                            root.select-stamp-style(s_idx);
+                                                        }
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if (self.pressed) {
+                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
+                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
+                                                        if (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6.0
+                                                            || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6.0) {
+                                                            root.is-dragging-palette = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // RIGHT COLUMN: Interactive Visual Page Positioner
+                        GroupBox {
+                            title: "PDF Page Preview (Drop Stamp Styles Here, Drag to Move, Corner to Resize, × to Delete)";
+                            horizontal-stretch: 2;
+                            min-width: 380px;
+
+                            VerticalBox {
+                                spacing: 6px;
+
+                                positioner_workspace := Rectangle {
+                                    vertical-stretch: 1;
+                                    horizontal-stretch: 1;
+                                    min-height: 490px;
+                                    background: transparent;
+
+                                    canvas_area := Rectangle {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        background: transparent;
+
+                                        // Compute uniform scale (px per PDF point) to fit page inside canvas_area with padding
+                                        property <float> avail-w: Math.max(100.0, (self.width / 1px) - 12.0);
+                                        property <float> avail-h: Math.max(100.0, (self.height / 1px) - 12.0);
+                                        property <float> scale-factor: Math.min(
+                                            avail-w / Math.max(100.0, root.page-width-pt),
+                                            avail-h / Math.max(100.0, root.page-height-pt)
+                                        );
+
+                                        page_sheet := Rectangle {
+                                            width: (root.page-width-pt * canvas_area.scale-factor) * 1px;
+                                            height: (root.page-height-pt * canvas_area.scale-factor) * 1px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            background: #ffffff;
+                                            border-width: 1px;
+                                            border-color: #64748b;
+                                            clip: true;
+
+                                            // Real rendered PDF page background (when an input PDF is loaded)
+                                            Image {
+                                                source: root.pdf-page-preview-image;
+                                                width: 100%;
+                                                height: 100%;
+                                                image-fit: fill;
+                                                visible: root.has-pdf-page-preview;
+                                            }
+
+                                            // Simulated document text lines when no input PDF is loaded yet
+                                            for line_idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : Rectangle {
+                                                visible: !root.has-pdf-page-preview;
+                                                x: parent.width * 0.09;
+                                                y: parent.height * (0.08 + line_idx * 0.065);
+                                                width: parent.width * (line_idx == 0 ? 0.50 : (Math.mod(line_idx, 3) == 2 ? 0.68 : 0.82));
+                                                height: line_idx == 0 ? 6px : 3px;
+                                                border-radius: 2px;
+                                                background: line_idx == 0 ? #cbd5e1 : #f1f5f9;
+                                            }
+
+                                            // Render all stamps placed on this page
+                                            for item[idx] in root.page-stamps : Rectangle {
+                                                property <float> box-x-px: item.x-pt * canvas_area.scale-factor;
+                                                property <float> box-y-px: (root.page-height-pt - item.y-pt - item.h-pt) * canvas_area.scale-factor;
+                                                property <float> box-w-px: item.w-pt * canvas_area.scale-factor;
+                                                property <float> box-h-px: item.h-pt * canvas_area.scale-factor;
+
+                                                x: self.box-x-px * 1px;
+                                                y: self.box-y-px * 1px;
+                                                width: Math.max(16.0, self.box-w-px) * 1px;
+                                                height: Math.max(12.0, self.box-h-px) * 1px;
+                                                border-width: idx == root.selected-stamp-index ? 2px : 1px;
+                                                border-color: idx == root.selected-stamp-index ? #2563eb : #94a3b8;
+                                                background: transparent;
+
+                                                Image {
+                                                    source: item.img;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    image-fit: fill;
+                                                }
+
+                                                // Bottom-right resize handle (on selected stamp)
+                                                Rectangle {
+                                                    visible: idx == root.selected-stamp-index;
+                                                    x: parent.width - 10px;
+                                                    y: parent.height - 10px;
+                                                    width: 10px;
+                                                    height: 10px;
+                                                    background: #1d4ed8;
+                                                    border-radius: 2px;
+                                                }
+
+                                                // Top-right delete '×' handle (on selected stamp)
+                                                Rectangle {
+                                                    visible: idx == root.selected-stamp-index;
+                                                    x: parent.width - 15px;
+                                                    y: 0px;
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    background: #dc2626;
+                                                    border-radius: 2px;
+                                                    Text {
+                                                        text: "×";
+                                                        color: #ffffff;
+                                                        font-size: 11px;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            // Keyboard focus scope to detect Shift press/release during drag
+                                            page_fs := FocusScope {
+                                                key-pressed(ev) => {
+                                                    root.shift-pressed = ev.modifiers.shift;
+                                                    accept
+                                                }
+                                                key-released(ev) => {
+                                                    root.shift-pressed = ev.modifiers.shift;
+                                                    accept
+                                                }
+                                            }
+
+                                            // Single stationary TouchArea over the page sheet for smooth dragging & resizing of all stamps
+                                            page_ta := TouchArea {
+                                                width: 100%;
+                                                height: 100%;
+                                                mouse-cursor: root.is-resizing-stamp ? MouseCursor.nwse-resize : MouseCursor.move;
+
+                                                pointer-event(ev) => {
+                                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                                        page_fs.focus();
+                                                        root.shift-pressed = ev.modifiers.shift;
+                                                        root.page-pointer-down(
+                                                            (self.mouse-x / 1px),
+                                                            (self.mouse-y / 1px),
+                                                            canvas_area.scale-factor,
+                                                            ev.modifiers.shift
+                                                        );
+                                                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                                                        root.is-resizing-stamp = false;
+                                                    }
+                                                }
+
+                                                moved => {
+                                                    if (self.pressed) {
+                                                        root.page-pointer-moved(
+                                                            ((self.mouse-x - self.pressed-x) / 1px) / canvas_area.scale-factor,
+                                                            ((self.mouse-y - self.pressed-y) / 1px) / canvas_area.scale-factor,
+                                                            root.shift-pressed
+                                                        );
+                                                    }
+                                                }
+                                            }
+
+                                            // Animated loading overlay while background thread renders PDF page
+                                            Rectangle {
+                                                visible: root.is-loading-pdf-preview;
+                                                width: 100%;
+                                                height: 100%;
+                                                background: #0f172a38;
+
+                                                Rectangle {
+                                                    width: 168px;
+                                                    height: 68px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    border-radius: 8px;
+                                                    background: #0f172ae6;
+                                                    border-width: 1px;
+                                                    border-color: #3b82f6;
+
+                                                    property <float> phase: Math.mod(animation-tick() / 120ms, 4.0);
+
+                                                    for dot_idx in [0, 1, 2, 3] : Rectangle {
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        border-radius: 5px;
+                                                        x: 52px + dot_idx * 20px;
+                                                        y: 16px - (Math.abs(parent.phase - dot_idx) < 0.8 ? 5px : 0px);
+                                                        background: Math.abs(parent.phase - dot_idx) < 0.8 ? #60a5fa : #475569;
+                                                    }
+
+                                                    Text {
+                                                        y: 38px;
+                                                        width: 100%;
+                                                        text: "Rendering page...";
+                                                        horizontal-alignment: center;
+                                                        color: #f8fafc;
+                                                        font-size: 12px;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalBox {
+                                    spacing: 6px;
+                                    padding: 0px;
+                                    Button {
+                                        text: "< Prev";
+                                        enabled: root.has-pdf-page-preview && root.preview-page-index > 0;
+                                        clicked => { root.prev-preview-page(); }
+                                    }
+                                    Text {
+                                        text: (root.has-pdf-page-preview ? ("P." + (root.preview-page-index + 1) + "/" + root.preview-page-count + " | ") : "")
+                                            + root.page-stamps.length + " stamp(s)";
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        color: #475569;
+                                    }
+                                    CheckBox {
+                                        text: "Sync p.1";
+                                        enabled: root.has-pdf-page-preview && root.preview-page-index > 0;
+                                        checked: root.preview-page-index == 0 || !root.current-page-has-custom-pos;
+                                        toggled => { root.toggle-sync-page-to-first(self.checked); }
+                                    }
+                                    Button {
+                                        text: "Next >";
+                                        enabled: root.has-pdf-page-preview && (root.preview-page-index + 1) < root.preview-page-count;
+                                        clicked => { root.next-preview-page(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text {
+                            text: "Output PDF:";
+                            width: 125px;
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            text <=> root.output-pdf-path;
+                            placeholder-text: "Path for signed output PDF...";
+                            horizontal-stretch: 1;
+                            edited => { root.output-pdf-edited(); }
+                        }
+                        Button {
+                            text: "Browse...";
+                            clicked => { root.browse-output-pdf(); }
+                        }
+                        Button {
+                            text: "Sign & Stamp PDF";
+                            primary: true;
+                            clicked => { root.sign-pdf-clicked(); }
+                        }
+                    }
+
+                    // Status & crypto verification details below Output PDF
+                    Rectangle {
+                        height: root.output-pdf-crypto-details != "" ? 48px : 28px;
+                        border-radius: 4px;
+                        background: root.sign-status-error ? #fef2f2 : (!root.output-pdf-file-exists ? transparent : (root.output-pdf-key-valid ? #f0fdf4 : #fef2f2));
+                        border-width: 1px;
+                        border-color: root.sign-status-error ? #f87171 : (!root.output-pdf-file-exists ? Palette.border : (root.output-pdf-key-valid ? #86efac : #f87171));
+                        VerticalBox {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 2px;
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.sign-status-error ? #991b1b : (!root.output-pdf-file-exists ? Palette.foreground : (root.output-pdf-key-valid ? #166534 : #991b1b));
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if root.sign-status-error : Rectangle {
+                                    border-radius: 3px;
+                                    background: #fee2e2;
+                                    border-width: 1px;
+                                    border-color: #ef4444;
+                                    HorizontalBox {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        padding-top: 1px;
+                                        padding-bottom: 1px;
+                                        Text {
+                                            text: "✗ ERROR";
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: #b91c1c;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                if !root.sign-status-error && root.output-pdf-file-exists && root.output-pdf-key-valid : Rectangle {
+                                    border-radius: 3px;
+                                    background: #dcfce7;
+                                    border-width: 1px;
+                                    border-color: #22c55e;
+                                    HorizontalBox {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        padding-top: 1px;
+                                        padding-bottom: 1px;
+                                        Text {
+                                            text: "✓ KEY VALID";
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: #15803d;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                if !root.sign-status-error && root.output-pdf-file-exists && root.output-pdf-is-signed && !root.output-pdf-key-valid : Rectangle {
+                                    border-radius: 3px;
+                                    background: #fee2e2;
+                                    border-width: 1px;
+                                    border-color: #ef4444;
+                                    HorizontalBox {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        padding-top: 1px;
+                                        padding-bottom: 1px;
+                                        Text {
+                                            text: "✗ KEY INVALID";
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            color: #b91c1c;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.output-pdf-crypto-details != "" : Text {
+                                text: root.output-pdf-crypto-details;
+                                font-size: 11px;
+                                color: Palette.foreground;
+                                overflow: elide;
+                            }
+                        }
+                    }
+    }
+
+    // Floating ghost preview when dragging a stamp style from the left palette onto the PDF page
+    if root.is-dragging-palette : Rectangle {
+        width: (180.0 * canvas_area.scale-factor) * 1px;
+        height: (64.0 * canvas_area.scale-factor) * 1px;
+        x: root.palette-drag-x - self.width / 2;
+        y: root.palette-drag-y - self.height / 2;
+        border-width: 1.5px;
+        border-color: #2563eb;
+        background: #eff6ff55;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000044;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.style-on-page-images[root.dragging-palette-style];
+            image-fit: fill;
+        }
+    }
+
+    // Modal Key Generator Popup Overlay
+    if root.show-keygen-popup : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0f172a88;
+
+        // Absorb background clicks outside the dialog card
+        TouchArea {}
+
+        Rectangle {
+            width: 640px;
+            height: dialog_vbox.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #64748b;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: #00000066;
+
+            // Prevent clicks inside the dialog from propagating
+            TouchArea {}
+
+            dialog_vbox := VerticalBox {
+                spacing: 12px;
+                padding: 18px;
+
+                Text {
+                    text: "Generate New Signing Keypair";
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    Text {
+                        text: "Key Format:";
+                        width: 140px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        model: [
+                            "OpenSSH Ed25519 (Recommended)",
+                            "PEM / PKCS#8 Ed25519",
+                            "PEM / PKCS#8 RSA-2048",
+                            "OpenPGP / GPG Ed25519 (.asc)"
+                        ];
+                        current-index <=> root.keygen-type-index;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    Text {
+                        text: "Signer Identity:";
+                        width: 140px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.keygen-signer-comment;
+                        placeholder-text: "e.g. Jane Doe <jane@example.com>";
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    Text {
+                        text: "Passphrase:";
+                        width: 140px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.keygen-passphrase;
+                        input-type: password;
+                        placeholder-text: "Optional passphrase (supported for OpenSSH & OpenPGP)";
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    Text {
+                        text: "Private Key Path:";
+                        width: 140px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.keygen-priv-out-path;
+                        placeholder-text: "Destination path for private key...";
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Browse...";
+                        clicked => { root.browse-keygen-priv-out(); }
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    Text {
+                        text: "Public Key Path:";
+                        width: 140px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.keygen-pub-out-path;
+                        placeholder-text: "Destination path for public key...";
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                Rectangle {
+                    height: 40px;
+                    border-radius: 4px;
+                    background: root.keygen-status-error ? #fef2f2 : #f0fdf4;
+                    border-width: 1px;
+                    border-color: root.keygen-status-error ? #f87171 : #86efac;
+                    HorizontalBox {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.keygen-status-text;
+                            color: root.keygen-status-error ? #991b1b : #166534;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.show-keygen-popup = false; }
+                    }
+                    Button {
+                        text: "Generate Keypair & Load into Signer";
+                        primary: true;
+                        clicked => { root.generate-keypair-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}

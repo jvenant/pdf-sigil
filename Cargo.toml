@@ -1,0 +1,25 @@
+[package]
+name = "pdf-sign"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+slint = { version = "1.9", features = ["raw-window-handle-06"] }
+rfd = "0.15"
+hayro = "0.8"
+lopdf = { version = "0.34", features = ["pom_parser"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ab_glyph = "0.2"
+font-kit = "0.14"
+chrono = { version = "0.4", features = ["clock"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+ssh-key = { version = "0.6", features = ["ed25519", "rsa", "p256", "encryption"] }
+ed25519-dalek = { version = "2.1", features = ["pkcs8", "pem", "rand_core"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+pgp = "0.14"
+rand = "0.8"
+anyhow = "1.0"
+flate2 = "1.0"
