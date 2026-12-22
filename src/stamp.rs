@@ -40,6 +40,11 @@ impl StampStyle {
             Self::MetadataOnly => (185.0, 64.0),
         }
     }
+
+    pub fn render_dimensions_px(self) -> (u32, u32) {
+        let (w_pt, h_pt) = self.default_dimensions_pt();
+        ((w_pt * 3.0).round() as u32, (h_pt * 3.0).round() as u32)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,23 +56,22 @@ pub struct StampData {
     pub bg_opacity_percent: u8,
 }
 
-static SYSTEM_FONT_BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+static SYSTEM_FONT: OnceLock<Option<FontVec>> = OnceLock::new();
 
-fn load_system_font_bytes() -> Option<Vec<u8>> {
+fn load_system_font() -> Option<FontVec> {
     // 1. Try font-kit (DirectWrite on Windows, Fontconfig on Linux, CoreText on macOS)
     if let Ok(handle) = SystemSource::new().select_best_match(&[FamilyName::SansSerif], &Properties::new()) {
         match handle {
             font_kit::handle::Handle::Path { path, .. } => {
                 if let Ok(bytes) = fs::read(&path) {
-                    if FontVec::try_from_vec(bytes.clone()).is_ok() {
-                        return Some(bytes);
+                    if let Ok(font) = FontVec::try_from_vec(bytes) {
+                        return Some(font);
                     }
                 }
             }
             font_kit::handle::Handle::Memory { bytes, .. } => {
-                let vec = (*bytes).clone();
-                if FontVec::try_from_vec(vec.clone()).is_ok() {
-                    return Some(vec);
+                if let Ok(font) = FontVec::try_from_vec((*bytes).clone()) {
+                    return Some(font);
                 }
             }
         }
@@ -92,8 +96,8 @@ fn load_system_font_bytes() -> Option<Vec<u8>> {
 
     for p in fallback_paths {
         if let Ok(bytes) = fs::read(p) {
-            if FontVec::try_from_vec(bytes.clone()).is_ok() {
-                return Some(bytes);
+            if let Ok(font) = FontVec::try_from_vec(bytes) {
+                return Some(font);
             }
         }
     }
@@ -101,27 +105,14 @@ fn load_system_font_bytes() -> Option<Vec<u8>> {
     None
 }
 
-fn get_font() -> Option<FontVec> {
-    let bytes_opt = SYSTEM_FONT_BYTES.get_or_init(load_system_font_bytes);
-    bytes_opt
-        .as_ref()
-        .and_then(|b| FontVec::try_from_vec(b.clone()).ok())
+fn get_font() -> Option<&'static FontVec> {
+    SYSTEM_FONT.get_or_init(load_system_font).as_ref()
 }
 
 pub fn load_handwritten_png(path: &Path) -> Result<RgbaImage> {
     let img = image::open(path)
         .with_context(|| format!("Failed to open signature PNG image: {}", path.display()))?;
     Ok(img.to_rgba8())
-}
-
-/// Renders the composite signature stamp combining the handmade signature PNG and key metadata.
-pub fn render_signature_stamp(
-    handwritten: Option<&RgbaImage>,
-    data: &StampData,
-    width_px: u32,
-    height_px: u32,
-) -> RgbaImage {
-    render_signature_stamp_styled(handwritten, data, StampStyle::Full, width_px, height_px)
 }
 
 /// Renders a signature stamp in the chosen `StampStyle`.
@@ -153,12 +144,31 @@ pub fn render_signature_stamp_styled(
         }
     }
 
-    // Style 2: SignatureOnly -> Pure handwritten signature (no border, no text)
+    // Style 2: SignatureOnly -> Pure handwritten signature (or typed signer name if <none>)
     if style == StampStyle::SignatureOnly {
         let pad = 8;
         let zone_w = w.saturating_sub(pad * 2);
         let zone_h = h.saturating_sub(pad * 2);
-        draw_signature_in_zone(&mut canvas, handwritten, pad, pad, zone_w, zone_h);
+        if handwritten.is_some() {
+            draw_signature_in_zone(&mut canvas, handwritten, pad, pad, zone_w, zone_h);
+        } else if let Some(font) = get_font() {
+            let signer_clean = if data.signer_name.trim().is_empty() {
+                "Digitally Signed"
+            } else {
+                data.signer_name.trim()
+            };
+            let scale = PxScale::from(((h as f32) * 0.28).clamp(14.0, 38.0));
+            draw_text_line(
+                &mut canvas,
+                font,
+                scale,
+                pad + 6,
+                (h.saturating_sub(32)) / 2,
+                zone_w.saturating_sub(12),
+                signer_clean,
+                Rgba([29, 78, 216, 255]),
+            );
+        }
         return canvas;
     }
 
@@ -208,7 +218,7 @@ pub fn render_signature_stamp_styled(
                 let scale = PxScale::from(((h as f32) * 0.22).clamp(12.0, 28.0));
                 draw_text_line(
                     &mut canvas,
-                    &font,
+                    font,
                     scale,
                     14,
                     (h.saturating_sub(24)) / 2,
@@ -248,7 +258,7 @@ pub fn render_signature_stamp_styled(
             let scale = PxScale::from(((h as f32) * 0.135).clamp(11.0, 24.0));
             draw_text_line(
                 &mut canvas,
-                &font,
+                font,
                 scale,
                 14,
                 sig_h + 7,
@@ -315,7 +325,7 @@ pub fn render_signature_stamp_styled(
 
         draw_text_line(
             &mut canvas,
-            &font,
+            font,
             header_scale,
             text_x,
             start_y,
@@ -325,7 +335,7 @@ pub fn render_signature_stamp_styled(
         );
         draw_text_line(
             &mut canvas,
-            &font,
+            font,
             body_scale,
             text_x,
             start_y + step_y,
@@ -335,7 +345,7 @@ pub fn render_signature_stamp_styled(
         );
         draw_text_line(
             &mut canvas,
-            &font,
+            font,
             small_scale,
             text_x,
             start_y + step_y * 2,
@@ -345,7 +355,7 @@ pub fn render_signature_stamp_styled(
         );
         draw_text_line(
             &mut canvas,
-            &font,
+            font,
             small_scale,
             text_x,
             start_y + step_y * 3,
