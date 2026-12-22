@@ -1,10 +1,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use ed25519_dalek::ed25519::SignatureEncoding as _;
-use ed25519_dalek::pkcs8::{
-    DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
-};
 use ed25519_dalek::{Signer as _, Verifier as _};
+use p256::pkcs8::spki::der::pem::LineEnding;
+use p256::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _};
 use pgp::composed::{
     Deserializable as _, KeyType as PgpKeyType, SecretKeyParamsBuilder, SignedPublicKey,
     SignedSecretKey,
@@ -13,9 +11,10 @@ use pgp::crypto::hash::HashAlgorithm as PgpHashAlgorithm;
 use pgp::types::{Mpi, PublicKeyTrait as _, SecretKeyTrait as _, SignatureBytes};
 use rsa::pkcs1::{DecodeRsaPrivateKey as _, DecodeRsaPublicKey as _};
 use rsa::pkcs1v15::{SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey};
-use rsa::signature::RandomizedSigner as _;
+use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 const SSH_NAMESPACE: &str = "pdf-sign-v1";
@@ -114,7 +113,7 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
             if let Ok(signing_key) = ed25519_dalek::SigningKey::from_pkcs8_pem(trimmed) {
                 let verifying_key = signing_key.verifying_key();
                 let pub_pem = verifying_key
-                    .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                    .to_public_key_pem(LineEnding::LF)
                     .context("Failed to encode Ed25519 public key PEM")?;
                 let fp = compute_sha256_fingerprint(verifying_key.as_bytes());
                 return Ok(LoadedKeyBundle {
@@ -138,7 +137,7 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
             {
                 let verifying_key = *signing_key.verifying_key();
                 let pub_pem = verifying_key
-                    .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                    .to_public_key_pem(LineEnding::LF)
                     .context("Failed to encode P-256 public key PEM")?;
                 let fp = compute_sha256_fingerprint(&verifying_key.to_sec1_bytes());
                 return Ok(LoadedKeyBundle {
@@ -149,7 +148,7 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
                         fingerprint: fp,
                         public_key_encoded: pub_pem,
                     },
-                    private_key: LoadedKeyBundle::wrap_p256(signing_key),
+                    private_key: LoadedPrivateKey::PemP256(signing_key),
                 });
             }
 
@@ -159,9 +158,12 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
             {
                 let rsa_pub = rsa::RsaPublicKey::from(&rsa_priv);
                 let pub_pem = rsa_pub
-                    .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                    .to_public_key_pem(LineEnding::LF)
                     .context("Failed to encode RSA public key PEM")?;
-                let fp = compute_sha256_fingerprint(pub_pem.as_bytes());
+                let pub_der = rsa_pub
+                    .to_public_key_der()
+                    .context("Failed to encode RSA public key DER")?;
+                let fp = compute_sha256_fingerprint(pub_der.as_bytes());
                 return Ok(LoadedKeyBundle {
                     metadata: KeyMetadata {
                         format: "PEM-RSA".to_string(),
@@ -187,10 +189,6 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
 }
 
 impl LoadedKeyBundle {
-    fn wrap_p256(key: p256::ecdsa::SigningKey) -> LoadedPrivateKey {
-        LoadedPrivateKey::PemP256(key)
-    }
-
     pub fn sign_digest(&self, digest: &[u8]) -> Result<String> {
         match &self.private_key {
             LoadedPrivateKey::OpenSsh(ssh_priv) => {
@@ -374,6 +372,13 @@ pub fn verify_digest_signature(
 }
 
 fn build_openpgp_bundle(secret_key: SignedSecretKey, passphrase: &str) -> Result<LoadedKeyBundle> {
+    // Validate that the passphrase can unlock the OpenPGP secret key immediately on load
+    let pw_check = passphrase.to_string();
+    let probe_digest = Sha256::digest(b"pdf-sign-openpgp-unlock-check");
+    secret_key
+        .create_signature(move || pw_check.clone(), PgpHashAlgorithm::SHA2_256, &probe_digest)
+        .context("Failed to unlock OpenPGP secret key (missing or wrong passphrase?)")?;
+
     let fp_hex = hex::encode_upper(secret_key.fingerprint().as_bytes());
     let fingerprint = format!("PGP:{}", fp_hex);
     let user_id = secret_key
@@ -441,50 +446,53 @@ pub fn generate_keypair(
             let priv_pem = final_priv
                 .to_openssh(ssh_key::LineEnding::LF)
                 .context("Failed to serialize OpenSSH private key")?;
-            fs::write(private_out, priv_pem.as_bytes())
+            write_private_file(private_out, priv_pem.as_bytes())
                 .with_context(|| format!("Failed to write {}", private_out.display()))?;
             fs::write(public_out, format!("{}\n", pub_openssh))
                 .with_context(|| format!("Failed to write {}", public_out.display()))?;
 
-            set_restrictive_permissions(private_out);
             let loaded = load_private_key_from_path(private_out, passphrase)?;
             Ok(loaded.metadata)
         }
         KeyGenKind::PemEd25519 => {
+            if !passphrase.is_empty() {
+                bail!("Passphrase encryption is only supported for OpenSSH and OpenPGP keys. Leave passphrase empty for PEM Ed25519 or choose OpenSSH/OpenPGP.");
+            }
             let signing_key = ed25519_dalek::SigningKey::generate(&mut rng);
             let verifying_key = signing_key.verifying_key();
             let priv_pem = signing_key
-                .to_pkcs8_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                .to_pkcs8_pem(LineEnding::LF)
                 .context("Failed to encode Ed25519 PKCS#8 PEM")?;
             let pub_pem = verifying_key
-                .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                .to_public_key_pem(LineEnding::LF)
                 .context("Failed to encode Ed25519 public key PEM")?;
 
-            fs::write(private_out, priv_pem.as_bytes())
+            write_private_file(private_out, priv_pem.as_bytes())
                 .with_context(|| format!("Failed to write {}", private_out.display()))?;
             fs::write(public_out, pub_pem.as_bytes())
                 .with_context(|| format!("Failed to write {}", public_out.display()))?;
-            set_restrictive_permissions(private_out);
 
             let loaded = load_private_key_from_path(private_out, passphrase)?;
             Ok(loaded.metadata)
         }
         KeyGenKind::PemRsa2048 => {
+            if !passphrase.is_empty() {
+                bail!("Passphrase encryption is only supported for OpenSSH and OpenPGP keys. Leave passphrase empty for PEM RSA-2048 or choose OpenSSH/OpenPGP.");
+            }
             let rsa_priv = rsa::RsaPrivateKey::new(&mut rng, 2048)
                 .context("Failed to generate RSA-2048 keypair")?;
             let rsa_pub = rsa::RsaPublicKey::from(&rsa_priv);
             let priv_pem = rsa_priv
-                .to_pkcs8_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                .to_pkcs8_pem(LineEnding::LF)
                 .context("Failed to encode RSA PKCS#8 PEM")?;
             let pub_pem = rsa_pub
-                .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+                .to_public_key_pem(LineEnding::LF)
                 .context("Failed to encode RSA public key PEM")?;
 
-            fs::write(private_out, priv_pem.as_bytes())
+            write_private_file(private_out, priv_pem.as_bytes())
                 .with_context(|| format!("Failed to write {}", private_out.display()))?;
             fs::write(public_out, pub_pem.as_bytes())
                 .with_context(|| format!("Failed to write {}", public_out.display()))?;
-            set_restrictive_permissions(private_out);
 
             let loaded = load_private_key_from_path(private_out, passphrase)?;
             Ok(loaded.metadata)
@@ -518,11 +526,10 @@ pub fn generate_keypair(
                 .to_armored_string(None.into())
                 .context("Failed to armor OpenPGP public key")?;
 
-            fs::write(private_out, priv_armored.as_bytes())
+            write_private_file(private_out, priv_armored.as_bytes())
                 .with_context(|| format!("Failed to write {}", private_out.display()))?;
             fs::write(public_out, pub_armored.as_bytes())
                 .with_context(|| format!("Failed to write {}", public_out.display()))?;
-            set_restrictive_permissions(private_out);
 
             let loaded = load_private_key_from_path(private_out, passphrase)?;
             Ok(loaded.metadata)
@@ -530,18 +537,31 @@ pub fn generate_keypair(
     }
 }
 
+/// Writes sensitive private key bytes creating the file directly with `0o600` permissions on Unix
+/// to avoid a world-readable TOCTOU window.
 #[cfg(unix)]
-fn set_restrictive_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = fs::metadata(path) {
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // Also tighten permissions in case the file already existed with broader mode
+    if let Ok(meta) = file.metadata() {
         let mut perms = meta.permissions();
         perms.set_mode(0o600);
         let _ = fs::set_permissions(path, perms);
     }
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(not(unix))]
-fn set_restrictive_permissions(_path: &Path) {}
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(path, bytes)
+}
 
 pub fn compute_sha256_fingerprint(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
