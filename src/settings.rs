@@ -8,15 +8,9 @@ pub struct AppSettings {
     pub input_pdf_path: String,
     pub output_pdf_path: String,
     pub private_key_path: String,
-    pub signature_png_path: String,
     pub signature_png_paths: Vec<String>,
+    pub selected_png_index: i32,
     pub signer_name: String,
-    pub placement_preset_index: i32,
-    pub stamp_width_pt: String,
-    pub stamp_height_pt: String,
-    pub stamp_margin_pt: String,
-    pub stamp_custom_x_pt: String,
-    pub stamp_custom_y_pt: String,
     pub stamp_bg_opacity: f32,
     pub keygen_type_index: i32,
     pub keygen_signer_comment: String,
@@ -43,15 +37,9 @@ impl Default for AppSettings {
             input_pdf_path: String::new(),
             output_pdf_path: String::new(),
             private_key_path: String::new(),
-            signature_png_path: String::new(),
             signature_png_paths: Vec::new(),
+            selected_png_index: 0,
             signer_name: String::new(),
-            placement_preset_index: 0,
-            stamp_width_pt: "210".to_string(),
-            stamp_height_pt: "72".to_string(),
-            stamp_margin_pt: "24".to_string(),
-            stamp_custom_x_pt: "360".to_string(),
-            stamp_custom_y_pt: "24".to_string(),
             stamp_bg_opacity: 85.0,
             keygen_type_index: 0,
             keygen_signer_comment: "Alice Martin <alice@example.com>".to_string(),
@@ -97,6 +85,9 @@ impl AppSettings {
             return settings;
         };
 
+        let mut legacy_active_png = String::new();
+        let mut has_explicit_png_index = false;
+
         for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -113,9 +104,11 @@ impl AppSettings {
                 "output_pdf_path" => settings.output_pdf_path = val.to_string(),
                 "private_key_path" => settings.private_key_path = val.to_string(),
                 "signature_png_path" => {
-                    settings.signature_png_path = val.to_string();
-                    if !val.is_empty() && !settings.signature_png_paths.contains(&val.to_string()) {
-                        settings.signature_png_paths.push(val.to_string());
+                    if !val.is_empty() {
+                        legacy_active_png = val.to_string();
+                        if !settings.signature_png_paths.contains(&legacy_active_png) {
+                            settings.signature_png_paths.push(legacy_active_png.clone());
+                        }
                     }
                 }
                 "signature_png_item" => {
@@ -123,37 +116,13 @@ impl AppSettings {
                         settings.signature_png_paths.push(val.to_string());
                     }
                 }
-                "signer_name" => settings.signer_name = val.to_string(),
-                "placement_preset_index" => {
+                "selected_png_index" => {
                     if let Ok(v) = val.parse::<i32>() {
-                        settings.placement_preset_index = v.clamp(0, 4);
+                        settings.selected_png_index = v.max(0);
+                        has_explicit_png_index = true;
                     }
                 }
-                "stamp_width_pt" => {
-                    if !val.is_empty() {
-                        settings.stamp_width_pt = val.to_string();
-                    }
-                }
-                "stamp_height_pt" => {
-                    if !val.is_empty() {
-                        settings.stamp_height_pt = val.to_string();
-                    }
-                }
-                "stamp_margin_pt" => {
-                    if !val.is_empty() {
-                        settings.stamp_margin_pt = val.to_string();
-                    }
-                }
-                "stamp_custom_x_pt" => {
-                    if !val.is_empty() {
-                        settings.stamp_custom_x_pt = val.to_string();
-                    }
-                }
-                "stamp_custom_y_pt" => {
-                    if !val.is_empty() {
-                        settings.stamp_custom_y_pt = val.to_string();
-                    }
-                }
+                "signer_name" => settings.signer_name = val.to_string(),
                 "stamp_bg_opacity" => {
                     if let Ok(v) = val.parse::<f32>() {
                         settings.stamp_bg_opacity = v.clamp(0.0, 100.0);
@@ -179,6 +148,18 @@ impl AppSettings {
             }
         }
 
+        if !has_explicit_png_index && !legacy_active_png.is_empty() {
+            if let Some(pos) = settings
+                .signature_png_paths
+                .iter()
+                .position(|p| p == &legacy_active_png)
+            {
+                settings.selected_png_index = (pos + 1) as i32;
+            }
+        }
+
+        let max_idx = settings.signature_png_paths.len() as i32;
+        settings.selected_png_index = settings.selected_png_index.clamp(0, max_idx);
         settings
     }
 
@@ -201,7 +182,7 @@ impl AppSettings {
              input_pdf_path={}\n\
              output_pdf_path={}\n\
              private_key_path={}\n\
-             signature_png_path={}\n\
+             selected_png_index={}\n\
              signer_name={}\n\
              stamp_bg_opacity={:.0}\n\
              keygen_type_index={}\n\
@@ -211,7 +192,7 @@ impl AppSettings {
             sanitize(&self.input_pdf_path),
             sanitize(&self.output_pdf_path),
             sanitize(&self.private_key_path),
-            sanitize(&self.signature_png_path),
+            self.selected_png_index.max(0),
             sanitize(&self.signer_name),
             self.stamp_bg_opacity,
             self.keygen_type_index,
@@ -234,14 +215,8 @@ impl AppSettings {
         app.set_input_pdf_path(self.input_pdf_path.as_str().into());
         app.set_output_pdf_path(self.output_pdf_path.as_str().into());
         app.set_private_key_path(self.private_key_path.as_str().into());
-        app.set_signature_png_path(self.signature_png_path.as_str().into());
+        app.set_selected_png_index(self.selected_png_index);
         app.set_signer_name(self.signer_name.as_str().into());
-        app.set_placement_preset_index(0);
-        app.set_stamp_width_pt("210".into());
-        app.set_stamp_height_pt("72".into());
-        app.set_stamp_margin_pt("24".into());
-        app.set_stamp_custom_x_pt("360".into());
-        app.set_stamp_custom_y_pt("24".into());
         app.set_stamp_bg_opacity(self.stamp_bg_opacity);
         app.set_keygen_type_index(self.keygen_type_index);
         app.set_keygen_signer_comment(self.keygen_signer_comment.as_str().into());
@@ -255,15 +230,9 @@ impl AppSettings {
             input_pdf_path: app.get_input_pdf_path().to_string(),
             output_pdf_path: app.get_output_pdf_path().to_string(),
             private_key_path: app.get_private_key_path().to_string(),
-            signature_png_path: app.get_signature_png_path().to_string(),
             signature_png_paths,
+            selected_png_index: app.get_selected_png_index().max(0),
             signer_name: app.get_signer_name().to_string(),
-            placement_preset_index: app.get_placement_preset_index(),
-            stamp_width_pt: app.get_stamp_width_pt().to_string(),
-            stamp_height_pt: app.get_stamp_height_pt().to_string(),
-            stamp_margin_pt: app.get_stamp_margin_pt().to_string(),
-            stamp_custom_x_pt: app.get_stamp_custom_x_pt().to_string(),
-            stamp_custom_y_pt: app.get_stamp_custom_y_pt().to_string(),
             stamp_bg_opacity: app.get_stamp_bg_opacity(),
             keygen_type_index: app.get_keygen_type_index(),
             keygen_signer_comment: app.get_keygen_signer_comment().to_string(),

@@ -6,6 +6,7 @@ import {
     HorizontalBox,
     LineEdit,
     Palette,
+    ScrollView,
     Slider,
     VerticalBox,
 } from "std-widgets.slint";
@@ -17,6 +18,14 @@ export struct VisualStampItem {
     w-pt: float,
     h-pt: float,
     img: image,
+}
+
+export struct StampSectionItem {
+    png-index: int,
+    title: string,
+    can-remove: bool,
+    card-previews: [image],
+    on-page-images: [image],
 }
 
 export component AppWindow inherits Window {
@@ -31,8 +40,6 @@ export component AppWindow inherits Window {
     in-out property <string> output-pdf-path: "";
     in-out property <string> private-key-path: "";
     in-out property <string> key-passphrase: "";
-    in-out property <string> signature-png-path: "";
-    in-out property <[string]> signature-png-labels: [];
     in-out property <int> selected-png-index: 0;
     in-out property <string> signer-name: "";
 
@@ -40,21 +47,11 @@ export component AppWindow inherits Window {
     in-out property <string> detected-key-algo: "-";
     in-out property <string> detected-key-fp: "-";
 
-    in-out property <int> placement-preset-index: 0;
-    in-out property <string> stamp-width-pt: "210";
-    in-out property <string> stamp-height-pt: "72";
-    in-out property <string> stamp-margin-pt: "24";
-    in-out property <string> stamp-custom-x-pt: "360";
-    in-out property <string> stamp-custom-y-pt: "24";
     in-out property <float> stamp-bg-opacity: 85;
 
     // Interactive Visual Page Canvas properties (in PDF points, origin at bottom-left)
     in-out property <float> page-width-pt: 595.28;
     in-out property <float> page-height-pt: 841.89;
-    in-out property <float> visual-stamp-x-pt: 361.28;
-    in-out property <float> visual-stamp-y-pt: 24.0;
-    in-out property <float> visual-stamp-w-pt: 210.0;
-    in-out property <float> visual-stamp-h-pt: 72.0;
 
     in-out property <image> pdf-page-preview-image;
     in-out property <bool> has-pdf-page-preview: false;
@@ -67,10 +64,7 @@ export component AppWindow inherits Window {
     in-out property <int> selected-stamp-index: 0;
     in-out property <int> selected-stamp-style: 0;
 
-    in-out property <image> stamp-preview-image;
-    in-out property <image> stamp-on-page-image;
-    in-out property <[image]> style-card-previews: [];
-    in-out property <[image]> style-on-page-images: [];
+    in-out property <[StampSectionItem]> stamp-sections: [];
     in-out property <string> sign-status-text: "Select a PDF, a private key, and a handwritten signature PNG to begin.";
     in-out property <bool> sign-status-error: false;
 
@@ -84,7 +78,6 @@ export component AppWindow inherits Window {
     in-out property <string> output-pdf-status-summary: "No output PDF specified.";
     in-out property <string> output-pdf-crypto-details: "";
     in-out property <bool> output-pdf-file-exists: false;
-    in-out property <bool> output-pdf-is-signed: false;
     in-out property <bool> output-pdf-key-valid: false;
 
     // --- KeyGen Tab Properties ---
@@ -102,19 +95,17 @@ export component AppWindow inherits Window {
     callback browse-output-pdf();
     callback browse-private-key();
     callback browse-signature-png();
-    callback select-png-index(int);
-    callback remove-current-png();
+    callback remove-png-at(int);
     callback reload-key-and-preview();
     callback refresh-preview();
+    callback opacity-released();
     callback input-pdf-edited();
     callback output-pdf-edited();
-    callback placement-edited();
-    callback select-stamp-style(int);
-    callback drop-new-stamp(int, float, float);
-    callback add-stamp-clicked();
-    callback remove-stamp-at(int);
+    callback select-stamp-style(int, int);
+    callback drop-new-stamp(int, int, float, float);
     callback page-pointer-down(float, float, float, bool);
     callback page-pointer-moved(float, float, bool);
+    callback page-pointer-up();
     callback prev-preview-page();
     callback next-preview-page();
     callback toggle-sync-page-to-first(bool);
@@ -129,25 +120,25 @@ export component AppWindow inherits Window {
 
     // Internal drag state for dragging a stamp style from the palette onto the page
     property <bool> is-dragging-palette: false;
-    property <int> dragging-palette-style: 0;
+    property <image> dragging-palette-image;
     property <length> palette-drag-x: 0px;
     property <length> palette-drag-y: 0px;
+    in-out property <length> left-pane-width: 520px;
 
     VerticalBox {
         padding: 10px;
         spacing: 8px;
 
-                    HorizontalBox {
-                        spacing: 12px;
+                    split_row := HorizontalBox {
+                        spacing: 6px;
                         vertical-stretch: 1;
 
                         // LEFT COLUMN: Settings & Stamp Preview
-                        VerticalBox {
+                        left_col := VerticalBox {
                             spacing: 8px;
-                            min-width: 480px;
-                            max-width: 700px;
-                            horizontal-stretch: 1;
-                            alignment: start;
+                            min-width: 420px;
+                            preferred-width: root.left-pane-width;
+                            horizontal-stretch: 0;
 
                             // Block 1: Input PDF & Verification Details
                             Rectangle {
@@ -172,6 +163,7 @@ export component AppWindow inherits Window {
                                         LineEdit {
                                             text <=> root.input-pdf-path;
                                             placeholder-text: "Path to input PDF document...";
+                                            min-width: 60px;
                                             horizontal-stretch: 1;
                                             edited => { root.input-pdf-edited(); }
                                         }
@@ -224,6 +216,7 @@ export component AppWindow inherits Window {
                                         LineEdit {
                                             text <=> root.private-key-path;
                                             placeholder-text: "OpenSSH (id_ed25519), PEM/PKCS#8 (.pem), or GPG (.asc/.gpg)...";
+                                            min-width: 60px;
                                             horizontal-stretch: 1;
                                             edited => { root.reload-key-and-preview(); }
                                         }
@@ -250,6 +243,7 @@ export component AppWindow inherits Window {
                                             text <=> root.key-passphrase;
                                             input-type: password;
                                             placeholder-text: "Optional passphrase (if private key is encrypted)";
+                                            min-width: 60px;
                                             horizontal-stretch: 1;
                                         }
                                         Button {
@@ -270,6 +264,8 @@ export component AppWindow inherits Window {
                                                 font-size: 11px;
                                                 font-weight: 600;
                                                 color: Palette.foreground;
+                                                min-width: 0px;
+                                                overflow: elide;
                                             }
                                             Text {
                                                 text: "•";
@@ -281,6 +277,7 @@ export component AppWindow inherits Window {
                                                 font-size: 11px;
                                                 font-weight: 600;
                                                 color: Palette.foreground;
+                                                min-width: 0px;
                                                 horizontal-stretch: 1;
                                                 overflow: elide;
                                             }
@@ -296,129 +293,163 @@ export component AppWindow inherits Window {
                             }
 
                             GroupBox {
-                                title: "Stamp Styles — Drag & Drop onto PDF Page (or Click to Change Style)";
-                                vertical-stretch: 0;
+                                title: "Stamp Styles — Drag onto Page";
+                                vertical-stretch: 1;
                                 VerticalBox {
                                     spacing: 8px;
                                     padding: 4px;
 
+                                    // Top controls: Opacity slider + single "+ Add PNG..." button
                                     HorizontalBox {
                                         padding: 0px;
-                                        spacing: 8px;
+                                        spacing: 6px;
                                         Text {
-                                            text: "Signature PNG:";
-                                            width: 140px;
-                                            vertical-alignment: center;
-                                        }
-                                        ComboBox {
-                                            model: root.signature-png-labels;
-                                            current-index <=> root.selected-png-index;
-                                            horizontal-stretch: 1;
-                                            enabled: root.signature-png-labels.length > 0;
-                                            selected => { root.select-png-index(root.selected-png-index); }
-                                        }
-                                        Button {
-                                            text: "+ Add PNG(s)...";
-                                            clicked => { root.browse-signature-png(); }
-                                        }
-                                        if root.selected-png-index > 0 : Button {
-                                            text: "Remove";
-                                            clicked => { root.remove-current-png(); }
-                                        }
-                                    }
-
-                                    HorizontalBox {
-                                        padding: 0px;
-                                        spacing: 10px;
-                                        Text {
-                                            text: "Background Opacity:";
-                                            width: 140px;
+                                            text: "Bg Opacity:";
+                                            width: 78px;
                                             vertical-alignment: center;
                                         }
                                         Slider {
                                             minimum: 0;
                                             maximum: 100;
+                                            step: 1;
                                             value <=> root.stamp-bg-opacity;
                                             horizontal-stretch: 1;
                                             changed => { root.refresh-preview(); }
+                                            released => { root.opacity-released(); }
                                         }
                                         Text {
                                             text: Math.round(root.stamp-bg-opacity) + "%";
-                                            width: 48px;
+                                            width: 34px;
                                             vertical-alignment: center;
+                                        }
+                                        Button {
+                                            text: "+ Add PNG...";
+                                            clicked => { root.browse-signature-png(); }
                                         }
                                     }
 
-                                    // 4 compact stamp style cards in a single horizontal row
-                                    HorizontalBox {
-                                        padding: 0px;
-                                        spacing: 8px;
-                                        height: 90px;
+                                    // Scrollable list of per-stamp sections (one per signature PNG + Metadata only)
+                                    sections_scroll := ScrollView {
+                                        vertical-stretch: 1;
+                                        horizontal-stretch: 1;
+                                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
-                                        for style_info[s_idx] in [
-                                            { label: "1. Full" },
-                                            { label: "2. Light" },
-                                            { label: "3. Signature" },
-                                            { label: "4. Metadata" },
-                                        ] : Rectangle {
-                                            horizontal-stretch: 1;
-                                            border-radius: 4px;
-                                            border-width: root.selected-stamp-style == s_idx ? 2px : (card_ta.has-hover ? 1.5px : 1px);
-                                            border-color: root.selected-stamp-style == s_idx ? #2563eb : (card_ta.has-hover ? #3b82f6 : #cbd5e1);
-                                            background: root.selected-stamp-style == s_idx ? #eff6ff : #f8fafc;
-                                            clip: true;
+                                        VerticalBox {
+                                            width: max(100px, sections_scroll.visible-width - 14px);
+                                            padding: 2px;
+                                            spacing: 8px;
+                                            alignment: start;
 
-                                            VerticalBox {
-                                                padding: 4px;
-                                                spacing: 2px;
-                                                Text {
-                                                    text: style_info.label;
-                                                    font-size: 10px;
-                                                    font-weight: 700;
-                                                    color: root.selected-stamp-style == s_idx ? #1d4ed8 : #334155;
-                                                    horizontal-alignment: center;
-                                                    overflow: elide;
-                                                }
-                                                Image {
-                                                    source: root.style-card-previews[s_idx];
-                                                    image-fit: contain;
-                                                    vertical-stretch: 1;
-                                                }
-                                            }
+                                            for section in root.stamp-sections : Rectangle {
+                                                border-radius: 4px;
+                                                border-width: 1px;
+                                                border-color: Palette.border;
+                                                background: transparent;
 
-                                            card_ta := TouchArea {
-                                                mouse-cursor: MouseCursor.grab;
+                                                VerticalBox {
+                                                    padding: 6px;
+                                                    spacing: 6px;
 
-                                                pointer-event(ev) => {
-                                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
-                                                        root.dragging-palette-style = s_idx;
-                                                        root.is-dragging-palette = false;
-                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
-                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
-                                                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
-                                                        if (root.is-dragging-palette) {
-                                                            root.is-dragging-palette = false;
-                                                            if (root.palette-drag-x >= canvas_area.absolute-position.x
-                                                                && root.palette-drag-y >= canvas_area.absolute-position.y) {
-                                                                root.drop-new-stamp(
-                                                                    s_idx,
-                                                                    (((root.palette-drag-x - page_sheet.absolute-position.x) / 1px) / canvas_area.scale-factor),
-                                                                    root.page-height-pt - (((root.palette-drag-y - page_sheet.absolute-position.y) / 1px) / canvas_area.scale-factor)
-                                                                );
-                                                            }
-                                                        } else {
-                                                            root.select-stamp-style(s_idx);
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 6px;
+                                                        Text {
+                                                            text: section.title;
+                                                            font-size: 11px;
+                                                            font-weight: 700;
+                                                            color: Palette.foreground;
+                                                            vertical-alignment: center;
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            overflow: elide;
+                                                        }
+                                                        if section.can-remove : Button {
+                                                            text: "Remove";
+                                                            clicked => { root.remove-png-at(section.png-index); }
                                                         }
                                                     }
-                                                }
 
-                                                moved => {
-                                                    if (self.pressed) {
-                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
-                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
-                                                        if (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6.0
-                                                            || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6.0) {
-                                                            root.is-dragging-palette = true;
+                                                    // 4 compact stamp style cards in a single horizontal row
+                                                    HorizontalBox {
+                                                        padding: 0px;
+                                                        spacing: 6px;
+                                                        height: 84px;
+
+                                                        for style_info[s_idx] in [
+                                                            { label: "1. Full" },
+                                                            { label: "2. Light" },
+                                                            { label: "3. Signature" },
+                                                            { label: "4. Metadata" },
+                                                        ] : card_rect := Rectangle {
+                                                            property <bool> is-selected: root.selected-png-index == section.png-index && root.selected-stamp-style == s_idx;
+
+                                                            min-width: 0px;
+                                                            horizontal-stretch: 1;
+                                                            border-radius: 4px;
+                                                            border-width: self.is-selected ? 2px : (card_ta.has-hover ? 1.5px : 1px);
+                                                            border-color: self.is-selected ? #2563eb : (card_ta.has-hover ? #3b82f6 : #cbd5e1);
+                                                            background: self.is-selected ? #eff6ff : #f8fafc;
+                                                            clip: true;
+
+                                                            VerticalBox {
+                                                                padding: 4px;
+                                                                spacing: 2px;
+                                                                Text {
+                                                                    text: style_info.label;
+                                                                    font-size: 10px;
+                                                                    font-weight: 700;
+                                                                    color: card_rect.is-selected ? #1d4ed8 : #334155;
+                                                                    horizontal-alignment: center;
+                                                                    overflow: elide;
+                                                                }
+                                                                Image {
+                                                                    source: section.card-previews[s_idx];
+                                                                    image-fit: contain;
+                                                                    min-width: 0px;
+                                                                    vertical-stretch: 1;
+                                                                }
+                                                            }
+
+                                                            card_ta := TouchArea {
+                                                                mouse-cursor: MouseCursor.grab;
+
+                                                                pointer-event(ev) => {
+                                                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                                                        root.dragging-palette-image = section.on-page-images[s_idx];
+                                                                        root.is-dragging-palette = false;
+                                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
+                                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
+                                                                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                                                                        if (root.is-dragging-palette) {
+                                                                            root.is-dragging-palette = false;
+                                                                            if (root.palette-drag-x >= canvas_area.absolute-position.x
+                                                                                && root.palette-drag-x <= canvas_area.absolute-position.x + canvas_area.width
+                                                                                && root.palette-drag-y >= canvas_area.absolute-position.y
+                                                                                && root.palette-drag-y <= canvas_area.absolute-position.y + canvas_area.height) {
+                                                                                root.drop-new-stamp(
+                                                                                    section.png-index,
+                                                                                    s_idx,
+                                                                                    (((root.palette-drag-x - page_sheet.absolute-position.x) / 1px) / canvas_area.scale-factor),
+                                                                                    root.page-height-pt - (((root.palette-drag-y - page_sheet.absolute-position.y) / 1px) / canvas_area.scale-factor)
+                                                                                );
+                                                                            }
+                                                                        } else {
+                                                                            root.select-stamp-style(section.png-index, s_idx);
+                                                                        }
+                                                                    }
+                                                                }
+
+                                                                moved => {
+                                                                    if (self.pressed) {
+                                                                        root.palette-drag-x = self.absolute-position.x + self.mouse-x;
+                                                                        root.palette-drag-y = self.absolute-position.y + self.mouse-y;
+                                                                        if (Math.abs((self.mouse-x - self.pressed-x) / 1px) > 6.0
+                                                                            || Math.abs((self.mouse-y - self.pressed-y) / 1px) > 6.0) {
+                                                                            root.is-dragging-palette = true;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -429,17 +460,48 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Visible separation between left inputs and right preview
+                        // Draggable vertical splitter between left inputs and right preview
                         Rectangle {
-                            width: 1px;
-                            background: Palette.border;
+                            width: 9px;
+                            horizontal-stretch: 0;
+                            background: transparent;
+
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                width: (splitter_ta.has-hover || splitter_ta.pressed) ? 2px : 1px;
+                                height: 100%;
+                                background: (splitter_ta.has-hover || splitter_ta.pressed) ? #3b82f6 : Palette.border;
+                            }
+
+                            splitter_ta := TouchArea {
+                                property <length> start-abs-x: 0px;
+                                property <length> start-left-width: 520px;
+                                mouse-cursor: MouseCursor.ew-resize;
+
+                                pointer-event(ev) => {
+                                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                        self.start-abs-x = self.absolute-position.x + self.mouse-x;
+                                        self.start-left-width = left_col.width;
+                                    }
+                                }
+
+                                moved => {
+                                    if (self.pressed) {
+                                        root.left-pane-width = clamp(
+                                            self.start-left-width + ((self.absolute-position.x + self.mouse-x) - self.start-abs-x),
+                                            420px,
+                                            max(420px, split_row.width - 340px - 22px)
+                                        );
+                                    }
+                                }
+                            }
                         }
 
                         // RIGHT COLUMN: Interactive Visual Page Positioner
                         GroupBox {
-                            title: "PDF Page Preview (Drop Stamp Styles Here, Drag to Move, Corner to Resize, × to Delete)";
-                            min-width: 400px;
-                            horizontal-stretch: 4;
+                            title: "PDF Page Preview";
+                            min-width: 340px;
+                            horizontal-stretch: 1;
 
                             VerticalBox {
                                 spacing: 6px;
@@ -578,6 +640,7 @@ export component AppWindow inherits Window {
                                                         );
                                                     } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
                                                         root.is-resizing-stamp = false;
+                                                        root.page-pointer-up();
                                                     }
                                                 }
 
@@ -593,8 +656,7 @@ export component AppWindow inherits Window {
                                             }
 
                                             // Animated loading overlay while background thread renders PDF page
-                                            Rectangle {
-                                                visible: root.is-loading-pdf-preview;
+                                            if root.is-loading-pdf-preview : Rectangle {
                                                 width: 100%;
                                                 height: 100%;
                                                 background: #0f172a38;
@@ -738,7 +800,7 @@ export component AppWindow inherits Window {
         Image {
             width: 100%;
             height: 100%;
-            source: root.style-on-page-images[root.dragging-palette-style];
+            source: root.dragging-palette-image;
             image-fit: fill;
         }
     }
