@@ -14,7 +14,6 @@ use rsa::pkcs1v15::{SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey
 use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 
 const SSH_NAMESPACE: &str = "pdf-sign-v1";
@@ -424,7 +423,7 @@ pub fn generate_keypair(
         signer_comment.trim()
     };
 
-    match kind {
+    let (priv_bytes, pub_bytes): (Vec<u8>, Vec<u8>) = match kind {
         KeyGenKind::OpenSshEd25519 => {
             let mut priv_key =
                 ssh_key::PrivateKey::random(&mut rng, ssh_key::Algorithm::Ed25519)
@@ -446,13 +445,7 @@ pub fn generate_keypair(
             let priv_pem = final_priv
                 .to_openssh(ssh_key::LineEnding::LF)
                 .context("Failed to serialize OpenSSH private key")?;
-            write_private_file(private_out, priv_pem.as_bytes())
-                .with_context(|| format!("Failed to write {}", private_out.display()))?;
-            fs::write(public_out, format!("{}\n", pub_openssh))
-                .with_context(|| format!("Failed to write {}", public_out.display()))?;
-
-            let loaded = load_private_key_from_path(private_out, passphrase)?;
-            Ok(loaded.metadata)
+            (priv_pem.as_bytes().to_vec(), format!("{}\n", pub_openssh).into_bytes())
         }
         KeyGenKind::PemEd25519 => {
             if !passphrase.is_empty() {
@@ -466,14 +459,7 @@ pub fn generate_keypair(
             let pub_pem = verifying_key
                 .to_public_key_pem(LineEnding::LF)
                 .context("Failed to encode Ed25519 public key PEM")?;
-
-            write_private_file(private_out, priv_pem.as_bytes())
-                .with_context(|| format!("Failed to write {}", private_out.display()))?;
-            fs::write(public_out, pub_pem.as_bytes())
-                .with_context(|| format!("Failed to write {}", public_out.display()))?;
-
-            let loaded = load_private_key_from_path(private_out, passphrase)?;
-            Ok(loaded.metadata)
+            (priv_pem.as_bytes().to_vec(), pub_pem.into_bytes())
         }
         KeyGenKind::PemRsa2048 => {
             if !passphrase.is_empty() {
@@ -488,14 +474,7 @@ pub fn generate_keypair(
             let pub_pem = rsa_pub
                 .to_public_key_pem(LineEnding::LF)
                 .context("Failed to encode RSA public key PEM")?;
-
-            write_private_file(private_out, priv_pem.as_bytes())
-                .with_context(|| format!("Failed to write {}", private_out.display()))?;
-            fs::write(public_out, pub_pem.as_bytes())
-                .with_context(|| format!("Failed to write {}", public_out.display()))?;
-
-            let loaded = load_private_key_from_path(private_out, passphrase)?;
-            Ok(loaded.metadata)
+            (priv_pem.as_bytes().to_vec(), pub_pem.into_bytes())
         }
         KeyGenKind::OpenPgpEd25519 => {
             let mut key_params = SecretKeyParamsBuilder::default();
@@ -525,22 +504,24 @@ pub fn generate_keypair(
             let pub_armored = signed_public
                 .to_armored_string(None.into())
                 .context("Failed to armor OpenPGP public key")?;
-
-            write_private_file(private_out, priv_armored.as_bytes())
-                .with_context(|| format!("Failed to write {}", private_out.display()))?;
-            fs::write(public_out, pub_armored.as_bytes())
-                .with_context(|| format!("Failed to write {}", public_out.display()))?;
-
-            let loaded = load_private_key_from_path(private_out, passphrase)?;
-            Ok(loaded.metadata)
+            (priv_armored.into_bytes(), pub_armored.into_bytes())
         }
-    }
+    };
+
+    write_private_file(private_out, &priv_bytes)
+        .with_context(|| format!("Failed to write {}", private_out.display()))?;
+    fs::write(public_out, &pub_bytes)
+        .with_context(|| format!("Failed to write {}", public_out.display()))?;
+
+    let loaded = load_private_key_from_path(private_out, passphrase)?;
+    Ok(loaded.metadata)
 }
 
 /// Writes sensitive private key bytes creating the file directly with `0o600` permissions on Unix
 /// to avoid a world-readable TOCTOU window.
 #[cfg(unix)]
 fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut file = fs::OpenOptions::new()
         .write(true)

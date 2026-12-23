@@ -138,18 +138,18 @@ pub fn build_pkcs7_detached_signature(
     ]);
 
     let extensions_seq = der_sequence(&[ext_basic_constraints, ext_key_usage, ext_ski]);
-    let extensions_explicit_3 = der_tagged(0xA3, &extensions_seq);
+    let extensions_explicit_3 = der_tlv(0xA3, &extensions_seq);
 
     // TBSCertificate
     let tbs_cert_der = der_sequence(&[
-        der_tagged(0xA0, &der_integer_u64(2)), // version v3 (2)
-        der_integer_bytes(&serial_bytes),      // serialNumber
-        sig_alg_der.clone(),                   // signature AlgorithmIdentifier
-        issuer_and_subject_der.clone(),        // issuer
-        validity_der,                          // validity
-        issuer_and_subject_der.clone(),        // subject
-        spki_der,                              // subjectPublicKeyInfo
-        extensions_explicit_3,                 // extensions [3]
+        der_tlv(0xA0, &der_integer_u64(2)), // version v3 (2)
+        der_integer_bytes(&serial_bytes),   // serialNumber
+        sig_alg_der.clone(),                // signature AlgorithmIdentifier
+        issuer_and_subject_der.clone(),     // issuer
+        validity_der,                       // validity
+        issuer_and_subject_der.clone(),     // subject
+        spki_der,                           // subjectPublicKeyInfo
+        extensions_explicit_3,              // extensions [3]
     ]);
 
     let cert_sig_bytes = cms_key.sign_bytes(&tbs_cert_der);
@@ -202,7 +202,7 @@ pub fn build_pkcs7_detached_signature(
         der_oid(OID_PDF_SIGN_NATIVE_SIG),
         der_set(&[der_utf8_string(native_sig_encoded)]),
     ]);
-    let unsigned_attrs_implicit = der_tagged(0xA1, &unsigned_attr_native);
+    let unsigned_attrs_implicit = der_tlv(0xA1, &unsigned_attr_native);
 
     // SignerInfo
     let signer_info = der_sequence(&[
@@ -220,17 +220,17 @@ pub fn build_pkcs7_detached_signature(
 
     // SignedData
     let signed_data = der_sequence(&[
-        der_integer_u64(1),                 // version 1
-        der_set(&[digest_alg_sha256]),      // digestAlgorithms
-        encap_content_info,                 // encapContentInfo
-        der_tagged(0xA0, &certificate_der), // certificates [0] IMPLICIT
-        der_set(&[signer_info]),            // signerInfos
+        der_integer_u64(1),              // version 1
+        der_set(&[digest_alg_sha256]),   // digestAlgorithms
+        encap_content_info,              // encapContentInfo
+        der_tlv(0xA0, &certificate_der), // certificates [0] IMPLICIT
+        der_set(&[signer_info]),         // signerInfos
     ]);
 
     // ContentInfo
     let content_info = der_sequence(&[
         der_oid(OID_SIGNED_DATA),
-        der_tagged(0xA0, &signed_data),
+        der_tlv(0xA0, &signed_data),
     ]);
 
     Ok(content_info)
@@ -254,47 +254,23 @@ pub fn verify_pkcs7_detached_signature(
     expected_byte_range_sha256: &[u8; 32],
 ) -> Result<Option<String>> {
     // 1. Parse outer ContentInfo SEQUENCE (allow zero-padding from PDF /Contents hex buffer)
-    let (ci_tag, ci_body, _, trailing) =
-        parse_der_tlv(cms_der).context("Invalid DER in CMS ContentInfo")?;
-    if ci_tag != 0x30 {
-        bail!("CMS ContentInfo is not a DER SEQUENCE");
-    }
+    let (ci_body, _, trailing) = expect_der_tlv(cms_der, 0x30, "CMS ContentInfo")?;
     if !trailing.iter().all(|&b| b == 0) {
         bail!("CMS ContentInfo has unexpected non-zero trailing bytes");
     }
 
-    let (ct_tag, ct_oid, _, rest) =
-        parse_der_tlv(ci_body).context("Missing contentType OID in CMS ContentInfo")?;
-    if ct_tag != 0x06 || ct_oid != OID_SIGNED_DATA {
+    let (ct_oid, _, rest) = expect_der_tlv(ci_body, 0x06, "CMS ContentInfo.contentType OID")?;
+    if ct_oid != OID_SIGNED_DATA {
         bail!("CMS ContentInfo is not SignedData");
     }
 
-    let (sd_wrap_tag, sd_wrap_body, _, _) =
-        parse_der_tlv(rest).context("Missing SignedData [0] wrapper in ContentInfo")?;
-    if sd_wrap_tag != 0xA0 {
-        bail!("Invalid SignedData explicit tag in ContentInfo");
-    }
-
-    let (sd_tag, mut sd_rest, _, _) =
-        parse_der_tlv(sd_wrap_body).context("Missing SignedData SEQUENCE")?;
-    if sd_tag != 0x30 {
-        bail!("SignedData is not a DER SEQUENCE");
-    }
+    let (sd_wrap_body, _, _) = expect_der_tlv(rest, 0xA0, "SignedData [0] wrapper")?;
+    let (sd_body, _, _) = expect_der_tlv(sd_wrap_body, 0x30, "SignedData")?;
 
     // 2. Parse SignedData fields: version, digestAlgorithms, encapContentInfo, [0] certs, [1] crls, signerInfos
-    let (ver_tag, _, _, r) = parse_der_tlv(sd_rest).context("Missing SignedData.version")?;
-    if ver_tag != 0x02 {
-        bail!("Invalid SignedData.version tag");
-    }
-    let (da_tag, _, _, r) = parse_der_tlv(r).context("Missing SignedData.digestAlgorithms")?;
-    if da_tag != 0x31 {
-        bail!("Invalid SignedData.digestAlgorithms tag");
-    }
-    let (eci_tag, _, _, r) = parse_der_tlv(r).context("Missing SignedData.encapContentInfo")?;
-    if eci_tag != 0x30 {
-        bail!("Invalid SignedData.encapContentInfo tag");
-    }
-    sd_rest = r;
+    let (_, _, r) = expect_der_tlv(sd_body, 0x02, "SignedData.version")?;
+    let (_, _, r) = expect_der_tlv(r, 0x31, "SignedData.digestAlgorithms")?;
+    let (_, _, mut sd_rest) = expect_der_tlv(r, 0x30, "SignedData.encapContentInfo")?;
 
     let mut certs = Vec::new();
     if let Some((0xA0, certs_body, _, r)) = parse_der_tlv(sd_rest) {
@@ -317,37 +293,21 @@ pub fn verify_pkcs7_detached_signature(
         sd_rest = r;
     }
 
-    let (sis_tag, mut sis_body, _, _) =
-        parse_der_tlv(sd_rest).context("Missing SignedData.signerInfos")?;
-    if sis_tag != 0x31 || sis_body.is_empty() {
-        bail!("SignedData.signerInfos is missing or empty");
+    let (sis_body, _, _) = expect_der_tlv(sd_rest, 0x31, "SignedData.signerInfos")?;
+    if sis_body.is_empty() {
+        bail!("SignedData.signerInfos is empty");
     }
 
     // 3. Parse and verify the first SignerInfo
-    let (si_tag, mut si_rest, _, _) =
-        parse_der_tlv(sis_body).context("Malformed SignerInfo entry")?;
-    if si_tag != 0x30 {
-        bail!("SignerInfo is not a DER SEQUENCE");
-    }
-    let _ = &mut sis_body;
-
-    // version
-    let (si_ver_tag, _, _, r) = parse_der_tlv(si_rest).context("Missing SignerInfo.version")?;
-    if si_ver_tag != 0x02 {
-        bail!("Invalid SignerInfo.version tag");
-    }
+    let (si_body, _, _) = expect_der_tlv(sis_body, 0x30, "SignerInfo")?;
+    let (_, _, r) = expect_der_tlv(si_body, 0x02, "SignerInfo.version")?;
 
     // sid: IssuerAndSerialNumber (0x30) or subjectKeyIdentifier [0] (0x80)
     let (sid_tag, sid_body, _, r) = parse_der_tlv(r).context("Missing SignerInfo.sid")?;
     let matched_cert = match sid_tag {
         0x30 => {
-            let (iss_tag, _, issuer_tlv, sr) =
-                parse_der_tlv(sid_body).context("Missing issuer in IssuerAndSerialNumber")?;
-            let (ser_tag, _, serial_tlv, _) =
-                parse_der_tlv(sr).context("Missing serialNumber in IssuerAndSerialNumber")?;
-            if iss_tag != 0x30 || ser_tag != 0x02 {
-                bail!("Invalid IssuerAndSerialNumber fields");
-            }
+            let (_, issuer_tlv, sr) = expect_der_tlv(sid_body, 0x30, "IssuerAndSerialNumber.issuer")?;
+            let (_, serial_tlv, _) = expect_der_tlv(sr, 0x02, "IssuerAndSerialNumber.serialNumber")?;
             certs
                 .iter()
                 .find(|c| c.issuer_tlv == issuer_tlv && c.serial_tlv == serial_tlv)
@@ -361,50 +321,29 @@ pub fn verify_pkcs7_detached_signature(
     };
 
     // digestAlgorithm
-    let (dig_alg_tag, dig_alg_body, _, r) =
-        parse_der_tlv(r).context("Missing SignerInfo.digestAlgorithm")?;
-    if dig_alg_tag != 0x30 {
-        bail!("Invalid SignerInfo.digestAlgorithm tag");
-    }
-    let (dig_oid_tag, dig_oid, _, _) =
-        parse_der_tlv(dig_alg_body).context("Missing OID in SignerInfo.digestAlgorithm")?;
-    if dig_oid_tag != 0x06 || dig_oid != OID_SHA256 {
+    let (dig_alg_body, _, r) = expect_der_tlv(r, 0x30, "SignerInfo.digestAlgorithm")?;
+    let (dig_oid, _, _) = expect_der_tlv(dig_alg_body, 0x06, "SignerInfo.digestAlgorithm OID")?;
+    if dig_oid != OID_SHA256 {
         bail!("Unsupported CMS digest algorithm (only SHA-256 is supported)");
     }
 
     // signedAttrs [0] IMPLICIT
-    let (sa_tag, sa_body, _, r) =
-        parse_der_tlv(r).context("Missing SignerInfo.signedAttrs [0]")?;
-    if sa_tag != 0xA0 {
-        bail!("CMS SignerInfo is missing signedAttrs [0]");
-    }
+    let (sa_body, _, r) = expect_der_tlv(r, 0xA0, "SignerInfo.signedAttrs [0]")?;
 
     // Verify messageDigest inside signedAttrs
     let mut found_message_digest = false;
     let mut attr_rest = sa_body;
     while !attr_rest.is_empty() {
-        let (a_tag, a_body, _, next) =
-            parse_der_tlv(attr_rest).context("Malformed attribute in signedAttrs")?;
-        if a_tag != 0x30 {
-            bail!("Invalid attribute tag in signedAttrs");
-        }
-        let (oid_tag, oid, _, vr) =
-            parse_der_tlv(a_body).context("Missing OID in signedAttrs attribute")?;
-        if oid_tag != 0x06 {
-            bail!("Invalid OID tag in signedAttrs attribute");
-        }
-        let (set_tag, set_body, _, _) =
-            parse_der_tlv(vr).context("Missing SET in signedAttrs attribute")?;
-        if set_tag != 0x31 {
-            bail!("Invalid values SET tag in signedAttrs attribute");
-        }
+        let (a_body, _, next) = expect_der_tlv(attr_rest, 0x30, "signedAttrs attribute")?;
+        let (oid, _, vr) = expect_der_tlv(a_body, 0x06, "signedAttrs attribute OID")?;
+        let (set_body, _, _) = expect_der_tlv(vr, 0x31, "signedAttrs attribute values SET")?;
         if oid == OID_MESSAGE_DIGEST {
             if found_message_digest {
                 bail!("Duplicate messageDigest attribute in CMS signedAttrs");
             }
-            let (md_tag, md_bytes, _, md_rem) =
-                parse_der_tlv(set_body).context("Missing messageDigest OCTET STRING")?;
-            if md_tag != 0x04 || !md_rem.is_empty() {
+            let (md_bytes, _, md_rem) =
+                expect_der_tlv(set_body, 0x04, "messageDigest OCTET STRING")?;
+            if !md_rem.is_empty() {
                 bail!("Invalid messageDigest attribute encoding");
             }
             if md_bytes != expected_byte_range_sha256 {
@@ -422,25 +361,10 @@ pub fn verify_pkcs7_detached_signature(
     // RFC 5652 §5.4: verify signature over DER SET (tag 0x31) containing the exact signedAttrs bytes
     let signed_attrs_der_set = der_tlv(0x31, sa_body);
 
-    // signatureAlgorithm
-    let (sig_alg_tag, sig_alg_body, _, r) =
-        parse_der_tlv(r).context("Missing SignerInfo.signatureAlgorithm")?;
-    if sig_alg_tag != 0x30 {
-        bail!("Invalid SignerInfo.signatureAlgorithm tag");
-    }
-    let (sig_oid_tag, sig_oid, _, _) =
-        parse_der_tlv(sig_alg_body).context("Missing OID in SignerInfo.signatureAlgorithm")?;
-    if sig_oid_tag != 0x06 {
-        bail!("Invalid OID tag in SignerInfo.signatureAlgorithm");
-    }
-
-    // signature OCTET STRING
-    let (sig_tag, sig_bytes, _, r) =
-        parse_der_tlv(r).context("Missing SignerInfo.signature")?;
-    if sig_tag != 0x04 {
-        bail!("Invalid SignerInfo.signature tag");
-    }
-    si_rest = r;
+    // signatureAlgorithm + signature OCTET STRING
+    let (sig_alg_body, _, r) = expect_der_tlv(r, 0x30, "SignerInfo.signatureAlgorithm")?;
+    let (sig_oid, _, _) = expect_der_tlv(sig_alg_body, 0x06, "SignerInfo.signatureAlgorithm OID")?;
+    let (sig_bytes, _, si_rest) = expect_der_tlv(r, 0x04, "SignerInfo.signature")?;
 
     // 4. Cryptographically verify the CMS signature using the embedded certificate's SPKI
     if sig_oid == OID_ECDSA_WITH_SHA256 || sig_oid == OID_EC_PUBLIC_KEY {
@@ -489,56 +413,20 @@ pub fn verify_pkcs7_detached_signature(
 }
 
 fn parse_x509_cert_info(cert_tlv: &[u8]) -> Result<X509CertInfo<'_>> {
-    let (c_tag, c_body, _, _) = parse_der_tlv(cert_tlv).context("Malformed X.509 certificate")?;
-    if c_tag != 0x30 {
-        bail!("X.509 certificate is not a SEQUENCE");
-    }
-    let (tbs_tag, mut r, _, _) = parse_der_tlv(c_body).context("Missing TBSCertificate")?;
-    if tbs_tag != 0x30 {
-        bail!("TBSCertificate is not a SEQUENCE");
-    }
+    let (c_body, _, _) = expect_der_tlv(cert_tlv, 0x30, "X.509 certificate")?;
+    let (mut r, _, _) = expect_der_tlv(c_body, 0x30, "TBSCertificate")?;
 
     // Optional version [0] EXPLICIT
     if let Some((0xA0, _, _, next)) = parse_der_tlv(r) {
         r = next;
     }
 
-    // serialNumber
-    let (ser_tag, _, serial_tlv, r) = parse_der_tlv(r).context("Missing cert serialNumber")?;
-    if ser_tag != 0x02 {
-        bail!("Invalid cert serialNumber tag");
-    }
-
-    // signature AlgorithmIdentifier
-    let (sig_tag, _, _, r) = parse_der_tlv(r).context("Missing cert signature algorithm")?;
-    if sig_tag != 0x30 {
-        bail!("Invalid cert signature algorithm tag");
-    }
-
-    // issuer
-    let (iss_tag, _, issuer_tlv, r) = parse_der_tlv(r).context("Missing cert issuer")?;
-    if iss_tag != 0x30 {
-        bail!("Invalid cert issuer tag");
-    }
-
-    // validity
-    let (val_tag, _, _, r) = parse_der_tlv(r).context("Missing cert validity")?;
-    if val_tag != 0x30 {
-        bail!("Invalid cert validity tag");
-    }
-
-    // subject
-    let (sub_tag, _, _, r) = parse_der_tlv(r).context("Missing cert subject")?;
-    if sub_tag != 0x30 {
-        bail!("Invalid cert subject tag");
-    }
-
-    // subjectPublicKeyInfo
-    let (spki_tag, _, spki_tlv, mut r) =
-        parse_der_tlv(r).context("Missing cert subjectPublicKeyInfo")?;
-    if spki_tag != 0x30 {
-        bail!("Invalid cert subjectPublicKeyInfo tag");
-    }
+    let (_, serial_tlv, r) = expect_der_tlv(r, 0x02, "cert serialNumber")?;
+    let (_, _, r) = expect_der_tlv(r, 0x30, "cert signature algorithm")?;
+    let (_, issuer_tlv, r) = expect_der_tlv(r, 0x30, "cert issuer")?;
+    let (_, _, r) = expect_der_tlv(r, 0x30, "cert validity")?;
+    let (_, _, r) = expect_der_tlv(r, 0x30, "cert subject")?;
+    let (_, spki_tlv, mut r) = expect_der_tlv(r, 0x30, "cert subjectPublicKeyInfo")?;
 
     // Optional issuerUniqueID [1], subjectUniqueID [2], extensions [3]
     let mut ski = None;
@@ -578,6 +466,16 @@ fn parse_x509_cert_info(cert_tlv: &[u8]) -> Result<X509CertInfo<'_>> {
 }
 
 type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+type ExpectedTlv<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+fn expect_der_tlv<'a>(input: &'a [u8], expected_tag: u8, label: &str) -> Result<ExpectedTlv<'a>> {
+    let (tag, body, full_tlv, rest) =
+        parse_der_tlv(input).with_context(|| format!("Missing or malformed {}", label))?;
+    if tag != expected_tag {
+        bail!("Invalid {} tag: expected 0x{:02X}, got 0x{:02X}", label, expected_tag, tag);
+    }
+    Ok((body, full_tlv, rest))
+}
 
 /// Parses a single DER TLV, returning `(tag, value_bytes, full_tlv_bytes, remaining_bytes)`.
 fn parse_der_tlv(input: &[u8]) -> Option<DerTlv<'_>> {
@@ -646,10 +544,6 @@ fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
     encode_der_length(body.len(), &mut out);
     out.extend_from_slice(body);
     out
-}
-
-fn der_tagged(tag: u8, body: &[u8]) -> Vec<u8> {
-    der_tlv(tag, body)
 }
 
 fn der_tagged_slices(tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
