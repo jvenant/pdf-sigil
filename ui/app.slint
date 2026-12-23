@@ -34,6 +34,61 @@ component SectionBox {
     }
 }
 
+component BulletRow {
+    in property <string> label;
+    in property <string> description;
+    in property <color> accent;
+
+    HorizontalLayout {
+        spacing: 5px;
+        Text {
+            text: "•";
+            font-size: 11px;
+            font-weight: 700;
+            color: root.accent;
+            vertical-alignment: top;
+        }
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: 700;
+            color: root.accent;
+            vertical-alignment: top;
+        }
+        Text {
+            text: root.description;
+            font-size: 11px;
+            color: Palette.foreground;
+            opacity: 0.85;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+    }
+}
+
+component FieldHint {
+    in property <string> text;
+    in property <color> text-color: Palette.foreground;
+    in property <int> text-weight: 400;
+    in property <float> text-opacity: 0.8;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { width: 140px; }
+        Text {
+            text: root.text;
+            font-size: 11px;
+            font-weight: root.text-weight;
+            color: root.text-color;
+            opacity: root.text-opacity;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+    }
+}
+
 export struct VisualStampItem {
     style-index: int,
     x-pt: float,
@@ -250,85 +305,20 @@ export component AppWindow inherits Window {
                                             padding: 6px;
                                             spacing: 3px;
 
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                Text {
-                                                    text: "•";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #3b82f6;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "Identity:";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #3b82f6;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "Embeds a cryptographic signature proving who signed the PDF.";
-                                                    font-size: 11px;
-                                                    color: Palette.foreground;
-                                                    opacity: 0.85;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                    min-width: 0px;
-                                                }
+                                            BulletRow {
+                                                label: "Identity:";
+                                                description: "Embeds a cryptographic signature proving who signed the PDF.";
+                                                accent: #3b82f6;
                                             }
-
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                Text {
-                                                    text: "•";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #16a34a;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "Integrity:";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #16a34a;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "Any later edit to the document invalidates the signature.";
-                                                    font-size: 11px;
-                                                    color: Palette.foreground;
-                                                    opacity: 0.85;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                    min-width: 0px;
-                                                }
+                                            BulletRow {
+                                                label: "Integrity:";
+                                                description: "Any later edit to the document invalidates the signature.";
+                                                accent: #16a34a;
                                             }
-
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                Text {
-                                                    text: "•";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #8b5cf6;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "Reusable:";
-                                                    font-size: 11px;
-                                                    font-weight: 700;
-                                                    color: #8b5cf6;
-                                                    vertical-alignment: top;
-                                                }
-                                                Text {
-                                                    text: "A key is an identity—you can use the same key/identity for multiple documents.";
-                                                    font-size: 11px;
-                                                    color: Palette.foreground;
-                                                    opacity: 0.85;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                    min-width: 0px;
-                                                }
+                                            BulletRow {
+                                                label: "Reusable:";
+                                                description: "A key is an identity—you can use the same key/identity for multiple documents.";
+                                                accent: #8b5cf6;
                                             }
                                         }
                                     }
@@ -1130,18 +1120,8 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Rectangle { width: 140px; }
-                                    Text {
-                                        text: "A key is an identity—you can reuse the same key/identity to sign multiple documents.";
-                                        font-size: 11px;
-                                        color: Palette.foreground;
-                                        opacity: 0.8;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                    }
+                                FieldHint {
+                                    text: "A key is an identity—you can reuse the same key/identity to sign multiple documents.";
                                 }
                             }
 
@@ -1186,18 +1166,11 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Rectangle { width: 140px; }
-                                    Text {
-                                        text: "Keep this file secret and never share it—anyone with it can sign documents as you.";
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        color: #d97706;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                    }
+                                FieldHint {
+                                    text: "Keep this file secret and never share it—anyone with it can sign documents as you.";
+                                    text-color: #d97706;
+                                    text-weight: 600;
+                                    text-opacity: 1.0;
                                 }
                             }
 
