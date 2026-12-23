@@ -2,6 +2,9 @@
 name = "pdf-sigil"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+description = "Cryptographic and visual PDF signing and stamping desktop application"
+repository = "https://github.com/jvenant/pdf-sigil"
 
 [dependencies]
 slint = { version = "1.9", features = ["raw-window-handle-06"] }

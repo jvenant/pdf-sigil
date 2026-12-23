@@ -1,0 +1,46 @@
+# pdf-sigil
+
+A fast, pure-Rust desktop app for **cryptographically signing** and **visually stamping** PDF documents on Linux, Windows, and macOS.
+
+![pdf-sigil main window](docs/screenshots/main-window.png)
+
+## Features
+
+- **Standard PDF digital signatures** — Embeds ISO 32000 CMS / PKCS#7 (`adbe.pkcs7.detached`) signatures covering the entire file `/ByteRange` so any later edit is detected.
+- **Bring your own key** — Sign with existing **OpenSSH**, **PEM / PKCS#8** (Ed25519, RSA, ECDSA P-256), or **OpenPGP / GPG** keys, or generate a new keypair in the built-in Key Manager. Passphrases stay in memory only.
+- **Optional visual-only stamping** — Leave the signing key on `None (Visual Stamp only)` when you just need handwritten or text stamps without a digital signature.
+- **Interactive page canvas** — Drag and drop stamp styles onto any page, resize (`Shift` to lock aspect ratio), sync placements across pages or customize per page, and adjust background opacity.
+- **Built-in verification** — Inspects input and output PDFs for existing signatures, tampering, and encryption.
+
+![Key Manager modal](docs/screenshots/key-manager.png)
+
+## Download
+
+Pre-built binaries for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`aarch64` & `x86_64`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-sigil/releases) page alongside `SHA256SUMS.txt`.
+
+## Build from Source
+
+Requires Rust (stable).
+
+On Debian/Ubuntu Linux, install the GUI/PDF system headers first:
+
+```bash
+sudo apt-get install pkg-config libfontconfig1-dev libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev
+```
+
+Then build and run:
+
+```bash
+cargo build --release
+./target/release/pdf-sigil
+```
+
+Run tests:
+
+```bash
+cargo test
+```
+
+## License
+
+[MIT](LICENSE)
