@@ -96,7 +96,7 @@ jobs:
 
             if [ "$NEXT_VERSION" != "$CURRENT_VERSION" ]; then
               sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"${NEXT_VERSION}\"/" Cargo.toml
-              cargo update --workspace --offline
+              cargo update --workspace
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git add Cargo.toml Cargo.lock
