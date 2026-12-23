@@ -7,7 +7,7 @@ Guide for AI agents working on `pdf-sign`, a Rust + Slint desktop application fo
 ## Build, Lint & Test
 
 ```bash
-cargo test                                 # 5 unit/integration test suites (+ Poppler `pdfsig -nocert` if installed)
+cargo test                                 # 6 unit/integration test suites (+ Poppler `pdfsig -nocert` if installed)
 cargo clippy --all-targets -- -D warnings  # Must pass with 0 Rust and 0 Slint compiler warnings
 cargo fmt --check                          # Formatting (rustfmt.toml: max_width = 180)
 ```
@@ -16,13 +16,13 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## Architecture & Module Map
 
-- **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `StampSectionItem`, and `VisualStampItem`. Features a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock), and a modal keypair generator.
+- **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `StampSectionItem`, and `VisualStampItem`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
 - **`src/main.rs`**: Application entry point, Slint callbacks, page/stamp state, LRU PDF page preview cache (`PDF_PAGE_CACHE`, max 24 pages keyed by `(path, file_len, mtime, page_idx)`), coalescing background stamp preview worker (`STAMP_PREVIEW_QUEUE` + `HANDWRITTEN_PNG_CACHE`), and integration/security tests.
-- **`src/pdf.rs`**: PDF manipulation (`lopdf`), preview rendering (`hayro`), visual stamping, signing (`sign_pdf_file`), and verification (`verify_pdf_file`).
+- **`src/pdf.rs`**: PDF manipulation (`lopdf`), preview rendering (`hayro`), visual stamping (`stamp_pdf_file`), signing (`sign_pdf_file`), and verification (`verify_pdf_file`).
 - **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SIGN_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
 - **`src/crypto.rs`**: Private key loading, signing, verification, and generation for OpenSSH, PEM/PKCS#8 (Ed25519, RSA, ECDSA P-256), and OpenPGP. Derives a deterministic P-256 CMS key for non-RSA/non-P256 keys.
 - **`src/stamp.rs`**: Software RGBA stamp rasterizer (`ab_glyph`, system font cached once in `OnceLock<Option<FontVec>>` via `font-kit`) with 4 styles (`Full`, `LightMetadata`, `SignatureOnly`, `MetadataOnly`) rendered at natural aspect ratios (`render_dimensions_px()`), plus checkerboard preview compositing.
-- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sign/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sign\settings.conf` on Windows). Never stores passphrases.
+- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sign/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sign\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
 
 ---
 
@@ -47,6 +47,8 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## UI & Slint Conventions
 
+- **Optional Signing Key Flow**: The left column orders **Input** (Input PDF) first, then **Encryption key** (dropdown with `"None (Stamp only)"` at index `0` and saved keys at `1..=N`, plus `+ Add...`, conditional `Unlock`, and `Remove`), then **Stamps**. Key path, Browse, and passphrase fields exist **only** inside the Key Manager popup; unlocked passphrases are cached in RAM only (`SAVED_KEY_ENTRIES`) and never saved to `settings.conf`. Input PDF, Stamp Styles, PDF Page Preview, and Output PDF path controls are always enabled regardless of key selection. When `"None (Stamp only)"` is selected, an optional editable `Signer` name input is shown, stamps omit cryptographic claims (`"SIGNED"` without key/fingerprint lines), and the primary action button runs `stamp_pdf_file` (`Stamp PDF`). When a saved key (`selected-key-index > 0`) is selected but locked or invalid, only the primary `Sign & Stamp PDF` button is disabled so users cannot accidentally emit an unsigned PDF when expecting a signed one.
+- **Clean Startup**: Do not persist or restore `input_pdf_path` / `output_pdf_path` across runs.
 - **Drag-to-Add Only**: Clicking a stamp style card selects it (and updates an already-selected stamp if one exists on the page) — **never** add a stamp to the PDF on click; stamps are only added via drag-and-drop onto the page.
 - **Handle Hit-Testing**: Only hit-test the top-right `'×'` delete button and bottom-right resize handle on the *already-selected* stamp (where those handles are visible).
 - **Non-Blocking Previews**: Keep stamp rendering off the UI thread (`STAMP_PREVIEW_QUEUE` coalescing worker + `HANDWRITTEN_PNG_CACHE`) and avoid disk writes (`AppSettings::save`) during high-frequency drag/slider/keystroke callbacks so `winit` repaints stay smooth.
