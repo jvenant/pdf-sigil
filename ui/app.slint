@@ -2,14 +2,37 @@ import {
     Button,
     CheckBox,
     ComboBox,
-    GroupBox,
     HorizontalBox,
     LineEdit,
     Palette,
     ScrollView,
     Slider,
+    TabWidget,
     VerticalBox,
 } from "std-widgets.slint";
+
+component SectionBox {
+    in property <string> title;
+
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.title;
+            font-size: 12px;
+            font-weight: 700;
+            color: Palette.foreground;
+            vertical-stretch: 0;
+            overflow: elide;
+        }
+        Rectangle {
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Palette.border;
+            vertical-stretch: 1;
+            @children
+        }
+    }
+}
 
 export struct VisualStampItem {
     style-index: int,
@@ -38,14 +61,16 @@ export component AppWindow inherits Window {
     // --- Sign Tab Properties ---
     in-out property <string> input-pdf-path: "";
     in-out property <string> output-pdf-path: "";
-    in-out property <string> private-key-path: "";
-    in-out property <string> key-passphrase: "";
+    in-out property <[string]> key-labels: [];
+    in-out property <int> selected-key-index: 0;
     in-out property <int> selected-png-index: 0;
     in-out property <string> signer-name: "";
 
     in-out property <string> detected-key-format: "Not loaded";
     in-out property <string> detected-key-algo: "-";
     in-out property <string> detected-key-fp: "-";
+    in-out property <bool> key-is-valid: false;
+    in-out property <bool> key-needs-passphrase: false;
 
     in-out property <float> stamp-bg-opacity: 85;
 
@@ -65,8 +90,9 @@ export component AppWindow inherits Window {
     in-out property <int> selected-stamp-style: 0;
 
     in-out property <[StampSectionItem]> stamp-sections: [];
-    in-out property <string> sign-status-text: "Select a PDF, a private key, and a handwritten signature PNG to begin.";
+    in-out property <string> sign-status-text: "Select an input PDF and drag a stamp onto the page (signing key is optional).";
     in-out property <bool> sign-status-error: false;
+    in-out property <bool> sign-action-succeeded: false;
 
     // --- Condensed PDF Crypto Details (below Input PDF & Output PDF) ---
     in-out property <string> input-pdf-crypto-summary: "No input PDF loaded.";
@@ -78,10 +104,18 @@ export component AppWindow inherits Window {
     in-out property <string> output-pdf-status-summary: "No output PDF specified.";
     in-out property <string> output-pdf-crypto-details: "";
     in-out property <bool> output-pdf-file-exists: false;
+    in-out property <bool> output-pdf-is-signed: false;
     in-out property <bool> output-pdf-key-valid: false;
+    in-out property <bool> output-pdf-has-error: false;
 
-    // --- KeyGen Tab Properties ---
-    in-out property <bool> show-keygen-popup: false;
+    // --- Key Manager Popup Properties (Add / Unlock Existing Key or Generate New Keypair) ---
+    in-out property <bool> show-key-popup: false;
+    in-out property <int> key-popup-mode: 0; // 0 = Add/Unlock Existing, 1 = Generate New
+    in-out property <string> add-key-path: "";
+    in-out property <string> add-key-passphrase: "";
+    in-out property <string> add-key-status-text: "Select an OpenSSH, PEM/PKCS#8, or OpenPGP private key file.";
+    in-out property <bool> add-key-status-error: false;
+
     in-out property <int> keygen-type-index: 0;
     in-out property <string> keygen-signer-comment: "Alice Martin <alice@example.com>";
     in-out property <string> keygen-passphrase: "";
@@ -93,12 +127,17 @@ export component AppWindow inherits Window {
     // --- Callbacks ---
     callback browse-input-pdf();
     callback browse-output-pdf();
-    callback browse-private-key();
+    callback select-key-index(int);
+    callback remove-current-key();
+    callback open-add-key-popup();
+    callback open-unlock-key-popup();
+    callback browse-add-key();
+    callback add-existing-key-clicked();
     callback browse-signature-png();
     callback remove-png-at(int);
-    callback reload-key-and-preview();
     callback refresh-preview();
     callback opacity-released();
+    callback signer-name-edited();
     callback input-pdf-edited();
     callback output-pdf-edited();
     callback select-stamp-style(int, int);
@@ -140,12 +179,110 @@ export component AppWindow inherits Window {
                             preferred-width: root.left-pane-width;
                             horizontal-stretch: 0;
 
-                            // Block 1: Input PDF & Verification Details
-                            Rectangle {
-                                border-radius: 4px;
-                                border-width: 1px;
-                                border-color: Palette.border;
-                                height: 84px;
+                            // Block 1: Encryption Key Selector & Key Metadata
+                            SectionBox {
+                                title: "Encryption key";
+                                vertical-stretch: 0;
+                                VerticalBox {
+                                    min-height: 82px;
+                                    padding: 8px;
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    HorizontalBox {
+                                        height: 28px;
+                                        padding: 0px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Signing Key:";
+                                            width: 86px;
+                                            vertical-alignment: center;
+                                        }
+                                        ComboBox {
+                                            model: root.key-labels;
+                                            current-index <=> root.selected-key-index;
+                                            min-width: 65px;
+                                            horizontal-stretch: 1;
+                                            enabled: root.key-labels.length > 0;
+                                            selected => { root.select-key-index(root.selected-key-index); }
+                                        }
+                                        Button {
+                                            text: "+ Add...";
+                                            clicked => { root.open-add-key-popup(); }
+                                        }
+                                        if root.selected-key-index > 0 && root.key-needs-passphrase : Button {
+                                            text: "Unlock";
+                                            primary: true;
+                                            clicked => { root.open-unlock-key-popup(); }
+                                        }
+                                        if root.selected-key-index > 0 : Button {
+                                            text: "Remove";
+                                            clicked => { root.remove-current-key(); }
+                                        }
+                                    }
+
+                                    if root.selected-key-index == 0 : HorizontalBox {
+                                        height: 28px;
+                                        padding: 0px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Signer:";
+                                            width: 86px;
+                                            vertical-alignment: center;
+                                        }
+                                        LineEdit {
+                                            text <=> root.signer-name;
+                                            placeholder-text: "Optional name for visual stamps (no digital signature)";
+                                            min-width: 60px;
+                                            horizontal-stretch: 1;
+                                            edited => { root.signer-name-edited(); }
+                                        }
+                                    }
+
+                                    if root.selected-key-index > 0 : VerticalBox {
+                                        padding: 0px;
+                                        spacing: 1px;
+                                        alignment: start;
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Signer: " + (root.signer-name != "" ? root.signer-name : "-");
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Palette.foreground;
+                                                min-width: 0px;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: "•";
+                                                font-size: 11px;
+                                                color: Palette.foreground;
+                                            }
+                                            Text {
+                                                text: "Key: " + root.detected-key-format + " (" + root.detected-key-algo + ")";
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.key-is-valid ? #16a34a : (root.detected-key-format == "Load Error" || root.detected-key-format == "File not found" || root.detected-key-format == "Locked" ? #dc2626 : Palette.foreground);
+                                                min-width: 0px;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Fingerprint: " + root.detected-key-fp;
+                                            font-size: 11px;
+                                            color: Palette.foreground;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Block 2: Input PDF & Verification Details
+                            SectionBox {
+                                title: "Input";
+                                vertical-stretch: 0;
                                 VerticalBox {
                                     padding: 8px;
                                     spacing: 6px;
@@ -193,111 +330,12 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // Block 2: Private Key & Key Metadata
-                            Rectangle {
-                                border-radius: 4px;
-                                border-width: 1px;
-                                border-color: Palette.border;
-                                height: 118px;
-                                VerticalBox {
-                                    padding: 8px;
-                                    spacing: 6px;
-                                    alignment: start;
-
-                                    HorizontalBox {
-                                        height: 28px;
-                                        padding: 0px;
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Private Key:";
-                                            width: 110px;
-                                            vertical-alignment: center;
-                                        }
-                                        LineEdit {
-                                            text <=> root.private-key-path;
-                                            placeholder-text: "OpenSSH (id_ed25519), PEM/PKCS#8 (.pem), or GPG (.asc/.gpg)...";
-                                            min-width: 60px;
-                                            horizontal-stretch: 1;
-                                            edited => { root.reload-key-and-preview(); }
-                                        }
-                                        Button {
-                                            text: "Browse...";
-                                            clicked => { root.browse-private-key(); }
-                                        }
-                                        Button {
-                                            text: "Generate...";
-                                            clicked => { root.show-keygen-popup = true; }
-                                        }
-                                    }
-
-                                    HorizontalBox {
-                                        height: 28px;
-                                        padding: 0px;
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Key Passphrase:";
-                                            width: 110px;
-                                            vertical-alignment: center;
-                                        }
-                                        LineEdit {
-                                            text <=> root.key-passphrase;
-                                            input-type: password;
-                                            placeholder-text: "Optional passphrase (if private key is encrypted)";
-                                            min-width: 60px;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Button {
-                                            text: "Load Key";
-                                            clicked => { root.reload-key-and-preview(); }
-                                        }
-                                    }
-
-                                    VerticalBox {
-                                        padding: 0px;
-                                        spacing: 1px;
-                                        alignment: start;
-                                        HorizontalBox {
-                                            padding: 0px;
-                                            spacing: 8px;
-                                            Text {
-                                                text: "Signer: " + (root.signer-name != "" ? root.signer-name : "-");
-                                                font-size: 11px;
-                                                font-weight: 600;
-                                                color: Palette.foreground;
-                                                min-width: 0px;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: "•";
-                                                font-size: 11px;
-                                                color: Palette.foreground;
-                                            }
-                                            Text {
-                                                text: "Key: " + root.detected-key-format + " (" + root.detected-key-algo + ")";
-                                                font-size: 11px;
-                                                font-weight: 600;
-                                                color: Palette.foreground;
-                                                min-width: 0px;
-                                                horizontal-stretch: 1;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        Text {
-                                            text: "Fingerprint: " + root.detected-key-fp;
-                                            font-size: 11px;
-                                            color: Palette.foreground;
-                                            overflow: elide;
-                                        }
-                                    }
-                                }
-                            }
-
-                            GroupBox {
-                                title: "Stamp Styles — Drag onto Page";
+                            SectionBox {
+                                title: "Stamps";
                                 vertical-stretch: 1;
                                 VerticalBox {
                                     spacing: 8px;
-                                    padding: 4px;
+                                    padding: 8px;
 
                                     // Top controls: Opacity slider + single "+ Add PNG..." button
                                     HorizontalBox {
@@ -436,6 +474,8 @@ export component AppWindow inherits Window {
                                                                         } else {
                                                                             root.select-stamp-style(section.png-index, s_idx);
                                                                         }
+                                                                    } else if (ev.kind == PointerEventKind.cancel) {
+                                                                        root.is-dragging-palette = false;
                                                                     }
                                                                 }
 
@@ -498,12 +538,13 @@ export component AppWindow inherits Window {
                         }
 
                         // RIGHT COLUMN: Interactive Visual Page Positioner
-                        GroupBox {
+                        SectionBox {
                             title: "PDF Page Preview";
                             min-width: 340px;
                             horizontal-stretch: 1;
 
                             VerticalBox {
+                                padding: 8px;
                                 spacing: 6px;
 
                                 positioner_workspace := Rectangle {
@@ -729,16 +770,16 @@ export component AppWindow inherits Window {
                     }
 
                     // Block 3: Output PDF & Verification Status
-                    Rectangle {
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: Palette.border;
+                    SectionBox {
+                        title: "Output";
+                        vertical-stretch: 0;
                         VerticalBox {
                             padding: 8px;
                             spacing: 6px;
                             alignment: start;
 
                             HorizontalBox {
+                                padding: 0px;
                                 spacing: 6px;
                                 Text {
                                     text: "Output PDF:";
@@ -747,7 +788,7 @@ export component AppWindow inherits Window {
                                 }
                                 LineEdit {
                                     text <=> root.output-pdf-path;
-                                    placeholder-text: "Path for signed output PDF...";
+                                    placeholder-text: root.selected-key-index > 0 ? "Path for signed output PDF..." : "Path for stamped output PDF...";
                                     horizontal-stretch: 1;
                                     edited => { root.output-pdf-edited(); }
                                 }
@@ -756,8 +797,9 @@ export component AppWindow inherits Window {
                                     clicked => { root.browse-output-pdf(); }
                                 }
                                 Button {
-                                    text: "Sign & Stamp PDF";
+                                    text: root.selected-key-index > 0 ? "Sign & Stamp PDF" : "Stamp PDF";
                                     primary: true;
+                                    enabled: root.selected-key-index == 0 || root.key-is-valid;
                                     clicked => { root.sign-pdf-clicked(); }
                                 }
                             }
@@ -766,10 +808,18 @@ export component AppWindow inherits Window {
                                 padding: 0px;
                                 spacing: 2px;
                                 Text {
-                                    text: root.sign-status-error ? root.sign-status-text : root.output-pdf-status-summary;
+                                    text: root.sign-status-error
+                                        ? root.sign-status-text
+                                        : (root.sign-action-succeeded && !root.output-pdf-is-signed
+                                            ? root.sign-status-text
+                                            : root.output-pdf-status-summary);
                                     font-size: 11px;
                                     font-weight: 600;
-                                    color: root.sign-status-error ? #dc2626 : (!root.output-pdf-file-exists ? #64748b : (root.output-pdf-key-valid ? #16a34a : #dc2626));
+                                    color: (root.sign-status-error || root.output-pdf-has-error)
+                                        ? #dc2626
+                                        : ((root.output-pdf-key-valid || root.sign-action-succeeded)
+                                            ? #16a34a
+                                            : #64748b);
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                     overflow: elide;
@@ -777,7 +827,7 @@ export component AppWindow inherits Window {
                                 if !root.sign-status-error && root.output-pdf-crypto-details != "" : Text {
                                     text: root.output-pdf-crypto-details;
                                     font-size: 11px;
-                                    color: !root.output-pdf-key-valid ? #b91c1c : #64748b;
+                                    color: root.output-pdf-has-error ? #b91c1c : #64748b;
                                     overflow: elide;
                                 }
                             }
@@ -805,8 +855,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Modal Key Generator Popup Overlay
-    if root.show-keygen-popup : Rectangle {
+    // Modal Key Manager Popup Overlay (Add/Unlock Existing Key or Generate New Keypair)
+    if root.show-key-popup : Rectangle {
         width: 100%;
         height: 100%;
         background: #0f172a88;
@@ -830,130 +880,231 @@ export component AppWindow inherits Window {
             TouchArea {}
 
             dialog_vbox := VerticalBox {
-                spacing: 12px;
-                padding: 18px;
+                spacing: 10px;
+                padding: 16px;
 
                 Text {
-                    text: "Generate New Signing Keypair";
+                    text: "Signing Key";
                     font-size: 16px;
                     font-weight: 700;
                 }
 
-                HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Text {
-                        text: "Key Format:";
-                        width: 140px;
-                        vertical-alignment: center;
-                    }
-                    ComboBox {
-                        model: [
-                            "OpenSSH Ed25519 (Recommended)",
-                            "PEM / PKCS#8 Ed25519",
-                            "PEM / PKCS#8 RSA-2048",
-                            "OpenPGP / GPG Ed25519 (.asc)"
-                        ];
-                        current-index <=> root.keygen-type-index;
-                        horizontal-stretch: 1;
-                    }
-                }
+                TabWidget {
+                    current-index <=> root.key-popup-mode;
 
-                HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Text {
-                        text: "Signer Identity:";
-                        width: 140px;
-                        vertical-alignment: center;
-                    }
-                    LineEdit {
-                        text <=> root.keygen-signer-comment;
-                        placeholder-text: "e.g. Jane Doe <jane@example.com>";
-                        horizontal-stretch: 1;
-                    }
-                }
+                    Tab {
+                        title: "Existing Key";
+                        VerticalBox {
+                            padding-top: 12px;
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            padding-bottom: 4px;
+                            spacing: 12px;
 
-                HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Text {
-                        text: "Passphrase:";
-                        width: 140px;
-                        vertical-alignment: center;
-                    }
-                    LineEdit {
-                        text <=> root.keygen-passphrase;
-                        input-type: password;
-                        placeholder-text: "Optional passphrase (supported for OpenSSH & OpenPGP)";
-                        horizontal-stretch: 1;
-                    }
-                }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Private Key Path:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.add-key-path;
+                                    placeholder-text: "OpenSSH (id_ed25519), PEM/PKCS#8 (.pem), or GPG (.asc/.gpg)...";
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Browse...";
+                                    clicked => { root.browse-add-key(); }
+                                }
+                            }
 
-                HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Text {
-                        text: "Private Key Path:";
-                        width: 140px;
-                        vertical-alignment: center;
-                    }
-                    LineEdit {
-                        text <=> root.keygen-priv-out-path;
-                        placeholder-text: "Destination path for private key...";
-                        horizontal-stretch: 1;
-                    }
-                    Button {
-                        text: "Browse...";
-                        clicked => { root.browse-keygen-priv-out(); }
-                    }
-                }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Passphrase:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.add-key-passphrase;
+                                    input-type: password;
+                                    placeholder-text: "Optional passphrase (if private key is encrypted)";
+                                    horizontal-stretch: 1;
+                                }
+                            }
 
-                HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Text {
-                        text: "Public Key Path:";
-                        width: 140px;
-                        vertical-alignment: center;
-                    }
-                    LineEdit {
-                        text <=> root.keygen-pub-out-path;
-                        placeholder-text: "Destination path for public key...";
-                        horizontal-stretch: 1;
-                    }
-                }
+                            Rectangle {
+                                height: 40px;
+                                border-radius: 4px;
+                                background: root.add-key-status-error ? #fef2f2 : #f0fdf4;
+                                border-width: 1px;
+                                border-color: root.add-key-status-error ? #f87171 : #86efac;
+                                HorizontalBox {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: root.add-key-status-text;
+                                        color: root.add-key-status-error ? #991b1b : #166534;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
 
-                Rectangle {
-                    height: 40px;
-                    border-radius: 4px;
-                    background: root.keygen-status-error ? #fef2f2 : #f0fdf4;
-                    border-width: 1px;
-                    border-color: root.keygen-status-error ? #f87171 : #86efac;
-                    HorizontalBox {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        Text {
-                            text: root.keygen-status-text;
-                            color: root.keygen-status-error ? #991b1b : #166534;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            Rectangle {
+                                vertical-stretch: 1;
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    text: "Cancel";
+                                    clicked => { root.show-key-popup = false; }
+                                }
+                                Button {
+                                    text: "Add & Select Key";
+                                    primary: true;
+                                    clicked => { root.add-existing-key-clicked(); }
+                                }
+                            }
                         }
                     }
-                }
 
-                HorizontalBox {
-                    padding: 0px;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
-                        text: "Cancel";
-                        clicked => { root.show-keygen-popup = false; }
-                    }
-                    Button {
-                        text: "Generate Keypair & Load into Signer";
-                        primary: true;
-                        clicked => { root.generate-keypair-clicked(); }
+                    Tab {
+                        title: "Generate New";
+                        VerticalBox {
+                            padding-top: 12px;
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            padding-bottom: 4px;
+                            spacing: 12px;
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Key Format:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    model: [
+                                        "OpenSSH Ed25519 (Recommended)",
+                                        "PEM / PKCS#8 Ed25519",
+                                        "PEM / PKCS#8 RSA-2048",
+                                        "OpenPGP / GPG Ed25519 (.asc)"
+                                    ];
+                                    current-index <=> root.keygen-type-index;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Signer Identity:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.keygen-signer-comment;
+                                    placeholder-text: "e.g. Jane Doe <jane@example.com>";
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Passphrase:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.keygen-passphrase;
+                                    input-type: password;
+                                    enabled: root.keygen-type-index == 0 || root.keygen-type-index == 3;
+                                    placeholder-text: (root.keygen-type-index == 0 || root.keygen-type-index == 3)
+                                        ? "Optional passphrase (OpenSSH & OpenPGP)"
+                                        : "Passphrase not supported for PEM output";
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Private Key Path:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.keygen-priv-out-path;
+                                    placeholder-text: "Destination path for private key...";
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Browse...";
+                                    clicked => { root.browse-keygen-priv-out(); }
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Public Key Path:";
+                                    width: 140px;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.keygen-pub-out-path;
+                                    placeholder-text: "Destination path for public key...";
+                                    horizontal-stretch: 1;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 40px;
+                                border-radius: 4px;
+                                background: root.keygen-status-error ? #fef2f2 : #f0fdf4;
+                                border-width: 1px;
+                                border-color: root.keygen-status-error ? #f87171 : #86efac;
+                                HorizontalBox {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: root.keygen-status-text;
+                                        color: root.keygen-status-error ? #991b1b : #166534;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    text: "Cancel";
+                                    clicked => { root.show-key-popup = false; }
+                                }
+                                Button {
+                                    text: "Generate & Add Key";
+                                    primary: true;
+                                    clicked => { root.generate-keypair-clicked(); }
+                                }
+                            }
+                        }
                     }
                 }
             }

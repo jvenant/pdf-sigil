@@ -61,6 +61,7 @@ pub struct PdfVerificationReport {
     pub status_summary: String,
     pub signer: String,
     pub timestamp: String,
+    pub key_name: String,
     pub key_format: String,
     pub algorithm: String,
     pub fingerprint: String,
@@ -68,17 +69,12 @@ pub struct PdfVerificationReport {
     pub content_digest_hex: String,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn sign_pdf_file(
+fn load_and_stamp_document(
     input_pdf: &Path,
-    output_pdf: &Path,
     stamp_images_by_png_and_style: &[[RgbaImage; 4]],
     base_page_stamps: &[StampPlacement],
     page_overrides: &HashMap<usize, Vec<StampPlacement>>,
-    key_bundle: &LoadedKeyBundle,
-    signer_name: &str,
-    timestamp: &str,
-) -> Result<PdfVerificationReport> {
+) -> Result<(Document, Vec<ObjectId>, usize)> {
     let mut doc = Document::load(input_pdf)
         .with_context(|| format!("Failed to load input PDF: {}", input_pdf.display()))?;
 
@@ -102,6 +98,7 @@ pub fn sign_pdf_file(
 
     // 2. Stamp every page in the PDF (using per-page stamp list if overridden, or Page 1's stamp list)
     let page_ids: Vec<ObjectId> = pages.values().copied().collect();
+    let mut stamped_pages = 0usize;
     for (page_idx, page_id) in page_ids.iter().enumerate() {
         let stamps_for_page = page_overrides
             .get(&page_idx)
@@ -123,7 +120,81 @@ pub fn sign_pdf_file(
             }
         }
         stamp_single_page(&mut doc, *page_id, &xobjects_map, max_png_idx, stamps_for_page)?;
+        stamped_pages += 1;
     }
+
+    Ok((doc, page_ids, stamped_pages))
+}
+
+pub fn stamp_pdf_file(
+    input_pdf: &Path,
+    output_pdf: &Path,
+    stamp_images_by_png_and_style: &[[RgbaImage; 4]],
+    base_page_stamps: &[StampPlacement],
+    page_overrides: &HashMap<usize, Vec<StampPlacement>>,
+) -> Result<PdfVerificationReport> {
+    let (mut doc, page_ids, stamped_pages) = load_and_stamp_document(
+        input_pdf,
+        stamp_images_by_png_and_style,
+        base_page_stamps,
+        page_overrides,
+    )?;
+
+    if stamped_pages == 0 {
+        bail!("No stamps placed on any page. Drag a stamp onto the page or select a signing key.");
+    }
+
+    let mut pdf_bytes = Vec::new();
+    doc.save_to(&mut pdf_bytes)
+        .context("Failed to serialize stamped PDF buffer")?;
+
+    atomic_write_file(output_pdf, &pdf_bytes)
+        .with_context(|| format!("Failed to write stamped PDF to {}", output_pdf.display()))?;
+
+    let status_summary = if stamped_pages == page_ids.len() {
+        format!("Stamped {} page(s) (no digital signature)", stamped_pages)
+    } else {
+        format!(
+            "Stamped {} of {} page(s) (no digital signature)",
+            stamped_pages,
+            page_ids.len()
+        )
+    };
+
+    Ok(PdfVerificationReport {
+        is_encrypted: false,
+        is_signed: false,
+        signature_valid: false,
+        status_summary,
+        signer: "-".to_string(),
+        timestamp: "-".to_string(),
+        key_name: String::new(),
+        key_format: "-".to_string(),
+        algorithm: "-".to_string(),
+        fingerprint: "-".to_string(),
+        page_count: page_ids.len(),
+        content_digest_hex: "-".to_string(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sign_pdf_file(
+    input_pdf: &Path,
+    output_pdf: &Path,
+    stamp_images_by_png_and_style: &[[RgbaImage; 4]],
+    base_page_stamps: &[StampPlacement],
+    page_overrides: &HashMap<usize, Vec<StampPlacement>>,
+    key_bundle: &LoadedKeyBundle,
+    key_name: &str,
+    signer_name: &str,
+    timestamp: &str,
+) -> Result<PdfVerificationReport> {
+    let (mut doc, page_ids, _stamped_pages) = load_and_stamp_document(
+        input_pdf,
+        stamp_images_by_png_and_style,
+        base_page_stamps,
+        page_overrides,
+    )?;
 
     let first_page_id = page_ids[0];
 
@@ -133,6 +204,9 @@ pub fn sign_pdf_file(
     meta_dict.set("Version", pdf_hex_string("2.0"));
     meta_dict.set("Signer", pdf_hex_string(signer_name));
     meta_dict.set("Timestamp", pdf_hex_string(timestamp));
+    if !key_name.trim().is_empty() {
+        meta_dict.set("KeyName", pdf_hex_string(key_name.trim()));
+    }
     meta_dict.set("KeyFormat", pdf_hex_string(&key_bundle.metadata.format));
     meta_dict.set("Algorithm", pdf_hex_string(&key_bundle.metadata.algorithm));
     meta_dict.set(
@@ -349,6 +423,7 @@ pub fn sign_pdf_file(
         ),
         signer: signer_name.to_string(),
         timestamp: timestamp.to_string(),
+        key_name: key_name.trim().to_string(),
         key_format: key_bundle.metadata.format.clone(),
         algorithm: key_bundle.metadata.algorithm.clone(),
         fingerprint: key_bundle.metadata.fingerprint.clone(),
@@ -372,6 +447,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
             status_summary: "Protected PDF: Document is encrypted and prevents editing.".to_string(),
             signer: "-".to_string(),
             timestamp: "-".to_string(),
+            key_name: String::new(),
             key_format: "-".to_string(),
             algorithm: "-".to_string(),
             fingerprint: "-".to_string(),
@@ -391,6 +467,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                 status_summary: "No digital signature (/Type /Sig) found in this PDF.".to_string(),
                 signer: "-".to_string(),
                 timestamp: "-".to_string(),
+                key_name: String::new(),
                 key_format: "-".to_string(),
                 algorithm: "-".to_string(),
                 fingerprint: "-".to_string(),
@@ -432,6 +509,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                     .to_string(),
                 signer: get_dict_string(sig_dict, b"Name"),
                 timestamp: get_dict_string(sig_dict, b"M"),
+                key_name: String::new(),
                 key_format: "PKCS#7".to_string(),
                 algorithm: "-".to_string(),
                 fingerprint: "-".to_string(),
@@ -464,6 +542,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                     .to_string(),
             signer: get_dict_string(sig_dict, b"Name"),
             timestamp: get_dict_string(sig_dict, b"M"),
+            key_name: String::new(),
             key_format: "PKCS#7".to_string(),
             algorithm: "-".to_string(),
             fingerprint: "-".to_string(),
@@ -504,6 +583,9 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         .map(|d| get_dict_string(d, b"Timestamp"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| get_dict_string(sig_dict, b"M"));
+    let key_name = meta_dict_opt
+        .map(|d| get_dict_string(d, b"KeyName"))
+        .unwrap_or_default();
     let key_format = meta_dict_opt
         .map(|d| get_dict_string(d, b"KeyFormat"))
         .filter(|s| !s.is_empty())
@@ -531,6 +613,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                 status_summary: format!("INVALID: {:#}", err),
                 signer,
                 timestamp,
+                key_name,
                 key_format,
                 algorithm,
                 fingerprint,
@@ -552,6 +635,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                         .to_string(),
                 signer,
                 timestamp,
+                key_name,
                 key_format,
                 algorithm,
                 fingerprint,
@@ -569,6 +653,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                 status_summary: format!("INVALID: {:#}", err),
                 signer,
                 timestamp,
+                key_name,
                 key_format,
                 algorithm,
                 fingerprint,
@@ -587,6 +672,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
                 .to_string(),
         signer,
         timestamp,
+        key_name,
         key_format,
         algorithm,
         fingerprint,

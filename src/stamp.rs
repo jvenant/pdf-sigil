@@ -51,9 +51,11 @@ impl StampStyle {
 pub struct StampData {
     pub signer_name: String,
     pub timestamp: String,
+    pub key_name: String,
     pub algorithm: String,
     pub fingerprint: String,
     pub bg_opacity_percent: u8,
+    pub has_signing_key: bool,
 }
 
 static SYSTEM_FONT: OnceLock<Option<FontVec>> = OnceLock::new();
@@ -153,7 +155,11 @@ pub fn render_signature_stamp_styled(
             draw_signature_in_zone(&mut canvas, handwritten, pad, pad, zone_w, zone_h);
         } else if let Some(font) = get_font() {
             let signer_clean = if data.signer_name.trim().is_empty() {
-                "Digitally Signed"
+                if data.has_signing_key {
+                    "Digitally Signed"
+                } else {
+                    "Signed"
+                }
             } else {
                 data.signer_name.trim()
             };
@@ -204,17 +210,26 @@ pub fn render_signature_stamp_styled(
         data.algorithm.trim()
     };
 
-    // Style 1: LightMetadata -> Handwritten signature on top + compact "Signer • Date" line at bottom
+    // Style 1: LightMetadata -> Handwritten signature on top + compact "Signer | Date" (or Date) line at bottom
     if style == StampStyle::LightMetadata {
+        let short_date = data
+            .timestamp
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let summary = if data.signer_name.trim().is_empty() {
+            if data.has_signing_key {
+                format!("{}  |  {}", signer_clean, short_date)
+            } else {
+                short_date
+            }
+        } else {
+            format!("{}  |  {}", data.signer_name.trim(), short_date)
+        };
+
         if handwritten.is_none() {
             if let Some(font) = get_font() {
-                let short_date = data
-                    .timestamp
-                    .split_whitespace()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let summary = format!("{}  |  {}", signer_clean, short_date);
                 let scale = PxScale::from(((h as f32) * 0.22).clamp(12.0, 28.0));
                 draw_text_line(
                     &mut canvas,
@@ -248,13 +263,6 @@ pub fn render_signature_stamp_styled(
         }
 
         if let Some(font) = get_font() {
-            let short_date = data
-                .timestamp
-                .split_whitespace()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let summary = format!("{}  |  {}", signer_clean, short_date);
             let scale = PxScale::from(((h as f32) * 0.135).clamp(11.0, 24.0));
             draw_text_line(
                 &mut canvas,
@@ -281,9 +289,9 @@ pub fn render_signature_stamp_styled(
     let text_x = if style == StampStyle::MetadataOnly || handwritten.is_none() {
         accent_width + 14
     } else {
-        // Style 0: Full -> left 42% for handwritten signature PNG, right 58% for key & signing metadata
+        // Style 0: Full -> left 36% for handwritten signature PNG, right 64% for key & signing metadata
         let sig_zone_x = accent_width + 8;
-        let sig_zone_w = ((w as f32) * 0.42) as u32;
+        let sig_zone_w = ((w as f32) * 0.36) as u32;
         let sig_zone_h = h.saturating_sub(16);
         let sig_zone_y = 8;
 
@@ -309,10 +317,6 @@ pub fn render_signature_stamp_styled(
     };
 
     let max_text_w = w.saturating_sub(text_x + 10);
-    let header_line = "DIGITALLY SIGNED";
-    let line_signer = format!("Signer: {}", signer_clean);
-    let line_date = format!("Date:   {}", data.timestamp);
-    let line_key = format!("Key:    {} [{}]", alg_clean, short_fp);
 
     if let Some(font) = get_font() {
         let base_scale = (h as f32) * 0.135;
@@ -320,49 +324,187 @@ pub fn render_signature_stamp_styled(
         let body_scale = PxScale::from(base_scale.clamp(12.0, 28.0));
         let small_scale = PxScale::from((base_scale * 0.85).clamp(10.0, 22.0));
 
-        let step_y = ((h as f32) * 0.21).round() as u32;
-        let start_y = ((h as f32) * 0.13).round() as u32;
+        if data.has_signing_key {
+            let header_line = "DIGITALLY SIGNED";
+            let line_signer = format!("Signer: {}", signer_clean);
+            let line_date = format!("Date:   {}", data.timestamp);
+            let key_name_clean = data.key_name.trim();
 
-        draw_text_line(
-            &mut canvas,
-            font,
-            header_scale,
-            text_x,
-            start_y,
-            max_text_w,
-            header_line,
-            Rgba([29, 78, 216, 255]),
-        );
-        draw_text_line(
-            &mut canvas,
-            font,
-            body_scale,
-            text_x,
-            start_y + step_y,
-            max_text_w,
-            &line_signer,
-            Rgba([15, 23, 42, 255]),
-        );
-        draw_text_line(
-            &mut canvas,
-            font,
-            small_scale,
-            text_x,
-            start_y + step_y * 2,
-            max_text_w,
-            &line_date,
-            Rgba([51, 65, 85, 255]),
-        );
-        draw_text_line(
-            &mut canvas,
-            font,
-            small_scale,
-            text_x,
-            start_y + step_y * 3,
-            max_text_w,
-            &line_key,
-            Rgba([71, 85, 105, 255]),
-        );
+            if !key_name_clean.is_empty() {
+                let compact_base = (h as f32) * 0.12;
+                let c_header_scale = PxScale::from((compact_base * 0.92).clamp(11.0, 23.0));
+                let c_body_scale = PxScale::from(compact_base.clamp(11.0, 25.0));
+                let c_small_scale = PxScale::from((compact_base * 0.84).clamp(10.0, 19.5));
+
+                let line_key_name = format!("Key:    {}", key_name_clean);
+                let line_algo = format!("Algo:   {} [{}]", alg_clean, short_fp);
+
+                let step_y = ((h as f32) * 0.175).round() as u32;
+                let start_y = ((h as f32) * 0.09).round() as u32;
+
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    c_header_scale,
+                    text_x,
+                    start_y,
+                    max_text_w,
+                    header_line,
+                    Rgba([29, 78, 216, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    c_body_scale,
+                    text_x,
+                    start_y + step_y,
+                    max_text_w,
+                    &line_signer,
+                    Rgba([15, 23, 42, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    c_small_scale,
+                    text_x,
+                    start_y + step_y * 2,
+                    max_text_w,
+                    &line_date,
+                    Rgba([51, 65, 85, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    c_small_scale,
+                    text_x,
+                    start_y + step_y * 3,
+                    max_text_w,
+                    &line_key_name,
+                    Rgba([51, 65, 85, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    c_small_scale,
+                    text_x,
+                    start_y + step_y * 4,
+                    max_text_w,
+                    &line_algo,
+                    Rgba([71, 85, 105, 255]),
+                );
+            } else {
+                let line_key = format!("Key:    {} [{}]", alg_clean, short_fp);
+
+                let step_y = ((h as f32) * 0.21).round() as u32;
+                let start_y = ((h as f32) * 0.13).round() as u32;
+
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    header_scale,
+                    text_x,
+                    start_y,
+                    max_text_w,
+                    header_line,
+                    Rgba([29, 78, 216, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    body_scale,
+                    text_x,
+                    start_y + step_y,
+                    max_text_w,
+                    &line_signer,
+                    Rgba([15, 23, 42, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    small_scale,
+                    text_x,
+                    start_y + step_y * 2,
+                    max_text_w,
+                    &line_date,
+                    Rgba([51, 65, 85, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    small_scale,
+                    text_x,
+                    start_y + step_y * 3,
+                    max_text_w,
+                    &line_key,
+                    Rgba([71, 85, 105, 255]),
+                );
+            }
+        } else {
+            let header_line = "SIGNED";
+            let line_date = format!("Date:   {}", data.timestamp);
+            let has_name = !data.signer_name.trim().is_empty();
+
+            if has_name {
+                let line_signer = format!("Signer: {}", data.signer_name.trim());
+                let step_y = ((h as f32) * 0.24).round() as u32;
+                let start_y = ((h as f32) * 0.18).round() as u32;
+
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    header_scale,
+                    text_x,
+                    start_y,
+                    max_text_w,
+                    header_line,
+                    Rgba([29, 78, 216, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    body_scale,
+                    text_x,
+                    start_y + step_y,
+                    max_text_w,
+                    &line_signer,
+                    Rgba([15, 23, 42, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    small_scale,
+                    text_x,
+                    start_y + step_y * 2,
+                    max_text_w,
+                    &line_date,
+                    Rgba([51, 65, 85, 255]),
+                );
+            } else {
+                let step_y = ((h as f32) * 0.28).round() as u32;
+                let start_y = ((h as f32) * 0.25).round() as u32;
+
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    header_scale,
+                    text_x,
+                    start_y,
+                    max_text_w,
+                    header_line,
+                    Rgba([29, 78, 216, 255]),
+                );
+                draw_text_line(
+                    &mut canvas,
+                    font,
+                    small_scale,
+                    text_x,
+                    start_y + step_y,
+                    max_text_w,
+                    &line_date,
+                    Rgba([51, 65, 85, 255]),
+                );
+            }
+        }
     }
 
     canvas
@@ -398,6 +540,21 @@ fn draw_signature_in_zone(
     }
 }
 
+fn measure_text_width(font: &FontVec, scale: PxScale, text: &str) -> f32 {
+    let scaled_font = font.as_scaled(scale);
+    let mut width = 0.0f32;
+    let mut prev_glyph_id = None;
+    for ch in text.chars() {
+        let glyph_id = scaled_font.glyph_id(ch);
+        if let Some(prev) = prev_glyph_id {
+            width += scaled_font.kern(prev, glyph_id);
+        }
+        prev_glyph_id = Some(glyph_id);
+        width += scaled_font.h_advance(glyph_id);
+    }
+    width
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_text_line(
     canvas: &mut RgbaImage,
@@ -409,10 +566,20 @@ fn draw_text_line(
     text: &str,
     color: Rgba<u8>,
 ) {
-    let scaled_font = font.as_scaled(scale);
+    let orig_ascent = font.as_scaled(scale).ascent();
+    let measured_w = measure_text_width(font, scale, text);
+    let fitted_scale = if max_width > 0 && measured_w > (max_width as f32) {
+        let ratio = (max_width as f32) / measured_w;
+        PxScale::from((scale.x * ratio).max(10.0))
+    } else {
+        scale
+    };
+
+    let scaled_font = font.as_scaled(fitted_scale);
     let ascent = scaled_font.ascent();
+    let y_offset = ((orig_ascent - ascent) * 0.5).max(0.0);
     let mut caret_x = start_x as f32;
-    let baseline_y = (start_y as f32) + ascent;
+    let baseline_y = (start_y as f32) + y_offset + ascent;
     let limit_x = (start_x + max_width) as f32;
     let mut prev_glyph_id = None;
 
@@ -424,11 +591,12 @@ fn draw_text_line(
         prev_glyph_id = Some(glyph_id);
 
         let advance = scaled_font.h_advance(glyph_id);
-        if caret_x + advance > limit_x {
+        if caret_x + advance > limit_x + 0.5 {
             break;
         }
 
-        let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(caret_x, baseline_y));
+        let glyph =
+            glyph_id.with_scale_and_position(fitted_scale, ab_glyph::point(caret_x, baseline_y));
         if let Some(outlined) = scaled_font.outline_glyph(glyph) {
             let bounds = outlined.px_bounds();
             outlined.draw(|gx, gy, coverage| {

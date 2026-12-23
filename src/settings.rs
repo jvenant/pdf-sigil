@@ -5,9 +5,8 @@ use crate::AppWindow;
 
 #[derive(Debug, Clone)]
 pub struct AppSettings {
-    pub input_pdf_path: String,
-    pub output_pdf_path: String,
-    pub private_key_path: String,
+    pub private_key_paths: Vec<String>,
+    pub selected_key_index: i32,
     pub signature_png_paths: Vec<String>,
     pub selected_png_index: i32,
     pub signer_name: String,
@@ -34,9 +33,8 @@ impl Default for AppSettings {
             .unwrap_or_default();
 
         Self {
-            input_pdf_path: String::new(),
-            output_pdf_path: String::new(),
-            private_key_path: String::new(),
+            private_key_paths: Vec::new(),
+            selected_key_index: 0,
             signature_png_paths: Vec::new(),
             selected_png_index: 0,
             signer_name: String::new(),
@@ -87,6 +85,8 @@ impl AppSettings {
 
         let mut legacy_active_png = String::new();
         let mut has_explicit_png_index = false;
+        let mut legacy_active_key = String::new();
+        let mut has_explicit_key_index = false;
 
         for line in content.lines() {
             let trimmed = line.trim();
@@ -100,9 +100,25 @@ impl AppSettings {
             let val = val.trim();
 
             match key {
-                "input_pdf_path" => settings.input_pdf_path = val.to_string(),
-                "output_pdf_path" => settings.output_pdf_path = val.to_string(),
-                "private_key_path" => settings.private_key_path = val.to_string(),
+                "private_key_path" => {
+                    if !val.is_empty() {
+                        legacy_active_key = val.to_string();
+                        if !settings.private_key_paths.contains(&legacy_active_key) {
+                            settings.private_key_paths.push(legacy_active_key.clone());
+                        }
+                    }
+                }
+                "private_key_item" => {
+                    if !val.is_empty() && !settings.private_key_paths.contains(&val.to_string()) {
+                        settings.private_key_paths.push(val.to_string());
+                    }
+                }
+                "selected_key_index" => {
+                    if let Ok(v) = val.parse::<i32>() {
+                        settings.selected_key_index = v.max(0);
+                        has_explicit_key_index = true;
+                    }
+                }
                 "signature_png_path" => {
                     if !val.is_empty() {
                         legacy_active_png = val.to_string();
@@ -148,6 +164,18 @@ impl AppSettings {
             }
         }
 
+        if !has_explicit_key_index && !legacy_active_key.is_empty() {
+            if let Some(pos) = settings
+                .private_key_paths
+                .iter()
+                .position(|p| p == &legacy_active_key)
+            {
+                settings.selected_key_index = (pos + 1) as i32;
+            }
+        }
+        let max_k = settings.private_key_paths.len() as i32;
+        settings.selected_key_index = settings.selected_key_index.clamp(0, max_k);
+
         if !has_explicit_png_index && !legacy_active_png.is_empty() {
             if let Some(pos) = settings
                 .signature_png_paths
@@ -179,9 +207,7 @@ impl AppSettings {
 
         let mut body = format!(
             "# pdf-sign persistent user settings\n\
-             input_pdf_path={}\n\
-             output_pdf_path={}\n\
-             private_key_path={}\n\
+             selected_key_index={}\n\
              selected_png_index={}\n\
              signer_name={}\n\
              stamp_bg_opacity={:.0}\n\
@@ -189,9 +215,7 @@ impl AppSettings {
              keygen_signer_comment={}\n\
              keygen_priv_out_path={}\n\
              keygen_pub_out_path={}\n",
-            sanitize(&self.input_pdf_path),
-            sanitize(&self.output_pdf_path),
-            sanitize(&self.private_key_path),
+            self.selected_key_index.max(0),
             self.selected_png_index.max(0),
             sanitize(&self.signer_name),
             self.stamp_bg_opacity,
@@ -200,6 +224,13 @@ impl AppSettings {
             sanitize(&self.keygen_priv_out_path),
             sanitize(&self.keygen_pub_out_path),
         );
+
+        for key_item in &self.private_key_paths {
+            let clean = sanitize(key_item);
+            if !clean.trim().is_empty() {
+                body.push_str(&format!("private_key_item={}\n", clean.trim()));
+            }
+        }
 
         for png_item in &self.signature_png_paths {
             let clean = sanitize(png_item);
@@ -212,9 +243,10 @@ impl AppSettings {
     }
 
     pub fn apply_to_ui(&self, app: &AppWindow) {
-        app.set_input_pdf_path(self.input_pdf_path.as_str().into());
-        app.set_output_pdf_path(self.output_pdf_path.as_str().into());
-        app.set_private_key_path(self.private_key_path.as_str().into());
+        // Intentionally leave input_pdf_path and output_pdf_path empty on start.
+        // selected_key_index is applied by sync_key_labels_to_ui after key_labels is populated.
+        app.set_input_pdf_path("".into());
+        app.set_output_pdf_path("".into());
         app.set_selected_png_index(self.selected_png_index);
         app.set_signer_name(self.signer_name.as_str().into());
         app.set_stamp_bg_opacity(self.stamp_bg_opacity);
@@ -225,14 +257,14 @@ impl AppSettings {
     }
 
     pub fn capture_from_ui(app: &AppWindow) -> Self {
+        let private_key_paths = crate::get_saved_private_key_paths();
         let signature_png_paths = crate::get_saved_signature_png_paths();
         Self {
-            input_pdf_path: app.get_input_pdf_path().to_string(),
-            output_pdf_path: app.get_output_pdf_path().to_string(),
-            private_key_path: app.get_private_key_path().to_string(),
+            private_key_paths,
+            selected_key_index: app.get_selected_key_index().max(0),
             signature_png_paths,
             selected_png_index: app.get_selected_png_index().max(0),
-            signer_name: app.get_signer_name().to_string(),
+            signer_name: crate::get_manual_signer_name(),
             stamp_bg_opacity: app.get_stamp_bg_opacity(),
             keygen_type_index: app.get_keygen_type_index(),
             keygen_signer_comment: app.get_keygen_signer_comment().to_string(),
