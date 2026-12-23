@@ -31,7 +31,7 @@ const OID_PDF_SIGIL_NATIVE_SIG: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x83, 0x
 
 pub enum CmsSigningKey {
     P256(p256::ecdsa::SigningKey),
-    Rsa(rsa::RsaPrivateKey),
+    Rsa(Box<rsa::RsaPrivateKey>),
 }
 
 impl CmsSigningKey {
@@ -45,7 +45,7 @@ impl CmsSigningKey {
                 Ok(doc.as_bytes().to_vec())
             }
             CmsSigningKey::Rsa(key) => {
-                let pub_key = rsa::RsaPublicKey::from(key);
+                let pub_key = rsa::RsaPublicKey::from(key.as_ref());
                 let doc = pub_key
                     .to_public_key_der()
                     .context("Failed to encode RSA SubjectPublicKeyInfo DER")?;
@@ -70,7 +70,7 @@ impl CmsSigningKey {
                 sig.to_der().as_bytes().to_vec()
             }
             CmsSigningKey::Rsa(key) => {
-                let signing_key = RsaSigningKey::<Sha256>::new(key.clone());
+                let signing_key = RsaSigningKey::<Sha256>::new((**key).clone());
                 let mut rng = rand::thread_rng();
                 let sig = signing_key.sign_with_rng(&mut rng, data);
                 sig.to_bytes().to_vec()

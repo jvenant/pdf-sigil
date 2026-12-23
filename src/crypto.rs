@@ -229,7 +229,7 @@ impl LoadedKeyBundle {
     pub fn cms_signing_key(&self) -> Result<crate::cms::CmsSigningKey> {
         use crate::cms::CmsSigningKey;
         match &self.private_key {
-            LoadedPrivateKey::PemRsa(rsa_priv) => Ok(CmsSigningKey::Rsa(rsa_priv.clone())),
+            LoadedPrivateKey::PemRsa(rsa_priv) => Ok(CmsSigningKey::Rsa(Box::new(rsa_priv.clone()))),
             LoadedPrivateKey::PemP256(p256_priv) => Ok(CmsSigningKey::P256(p256_priv.clone())),
             LoadedPrivateKey::PemEd25519(ed_priv) => {
                 Ok(CmsSigningKey::P256(derive_p256_from_seed(&ed_priv.to_bytes())?))

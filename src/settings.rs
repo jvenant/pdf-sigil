@@ -150,15 +150,11 @@ impl AppSettings {
                     }
                 }
                 "keygen_signer_comment" => settings.keygen_signer_comment = val.to_string(),
-                "keygen_priv_out_path" => {
-                    if !val.is_empty() {
-                        settings.keygen_priv_out_path = val.to_string();
-                    }
+                "keygen_priv_out_path" if !val.is_empty() => {
+                    settings.keygen_priv_out_path = val.to_string();
                 }
-                "keygen_pub_out_path" => {
-                    if !val.is_empty() {
-                        settings.keygen_pub_out_path = val.to_string();
-                    }
+                "keygen_pub_out_path" if !val.is_empty() => {
+                    settings.keygen_pub_out_path = val.to_string();
                 }
                 _ => {}
             }
