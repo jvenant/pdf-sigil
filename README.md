@@ -14,9 +14,17 @@ A fast, pure-Rust desktop app for **cryptographically signing** and **visually s
 
 ![Key Manager modal](docs/screenshots/key-manager.png)
 
+## Security & Trust Model
+
+- **Self-signed X.509 + native key signature** — PDF signatures use a dynamically generated self-signed X.509v3 certificate paired with your native SSH/PEM/OpenPGP signature. Standard PDF viewers (Adobe Acrobat, Preview, Poppler `pdfsig -nocert`) can verify document integrity, but will flag the certificate issuer as untrusted/self-signed — this is **not** an Adobe AATL or eIDAS qualified CA signature.
+- **Local-only keys** — Passphrases are held in RAM only and never saved to `settings.conf`. Generated private keys use `0o600` permissions on Linux/macOS.
+- **Not independently audited** — The custom ASN.1 DER CMS implementation has not undergone a third-party security audit. See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+
 ## Download
 
 Pre-built binaries for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`aarch64` & `x86_64`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-sigil/releases) page alongside `SHA256SUMS.txt`.
+
+> **Unsigned binaries:** macOS and Windows release binaries are not yet notarized or Authenticode-signed. On macOS, run `xattr -dr com.apple.quarantine pdf-sigil.app` before first launch; on Windows, click **More info → Run anyway** on the SmartScreen prompt.
 
 ## Build from Source
 
