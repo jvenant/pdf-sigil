@@ -119,25 +119,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
-            archive: tar.gz
+            archive: linux-tar
             bin: pdf-sigil
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_suffix: windows-x86_64
-            archive: zip
+            archive: win-zip
             bin: pdf-sigil.exe
           - os: macos-latest
             target: aarch64-apple-darwin
             asset_suffix: macos-aarch64
-            archive: tar.gz
+            archive: macos-app
             bin: pdf-sigil
           - os: macos-latest
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
-            archive: tar.gz
+            archive: macos-app
             bin: pdf-sigil
 
     steps:
@@ -172,17 +172,64 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Package tar.gz archive (Unix)
-        if: matrix.archive == 'tar.gz'
+      - name: Package Linux tar.gz archive (binary + desktop entry + icon)
+        if: matrix.archive == 'linux-tar'
         shell: bash
         run: |
           set -euo pipefail
+          STAGE="stage/pdf-sigil-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}"
           ARCHIVE="pdf-sigil-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}.tar.gz"
-          mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/${ARCHIVE}" "${{ matrix.bin }}"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/"
+          cp assets/pdf-sigil.desktop assets/icon.svg "$STAGE/"
+          tar -C stage -czf "dist/${ARCHIVE}" "$(basename "$STAGE")"
 
-      - name: Package zip archive (Windows)
-        if: matrix.archive == 'zip'
+      - name: Package macOS .app bundle archive (with .icns icon)
+        if: matrix.archive == 'macos-app'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${TAG#v}"
+          APP="stage/pdf-sigil.app"
+          ICONSET="stage/pdf-sigil.iconset"
+          ARCHIVE="pdf-sigil-${TAG}-${{ matrix.asset_suffix }}.tar.gz"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ICONSET" dist
+
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" assets/icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            if [ "$sz2" -le 512 ]; then
+              sips -z "$sz2" "$sz2" assets/icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+            fi
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/pdf-sigil.icns"
+
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$APP/Contents/MacOS/pdf-sigil"
+          chmod +x "$APP/Contents/MacOS/pdf-sigil"
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>PDF Sigil</string>
+            <key>CFBundleDisplayName</key><string>PDF Sigil</string>
+            <key>CFBundleIdentifier</key><string>io.github.jvenant.pdf-sigil</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>pdf-sigil</string>
+            <key>CFBundleIconFile</key><string>pdf-sigil</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          tar -C stage -czf "dist/${ARCHIVE}" "pdf-sigil.app"
+
+      - name: Package Windows zip archive
+        if: matrix.archive == 'win-zip'
         shell: pwsh
         run: |
           $archive = "pdf-sigil-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
