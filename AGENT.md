@@ -1,6 +1,6 @@
-# AGENT.md — `pdf-sign`
+# AGENT.md — `pdf-sigil`
 
-Guide for AI agents working on `pdf-sign`, a Rust + Slint desktop application for cryptographically signing and visually stamping PDF documents.
+Guide for AI agents working on `pdf-sigil`, a Rust + Slint desktop application for cryptographically signing and visually stamping PDF documents.
 
 ---
 
@@ -19,10 +19,10 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 - **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `StampSectionItem`, and `VisualStampItem`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
 - **`src/main.rs`**: Application entry point, Slint callbacks, page/stamp state, LRU PDF page preview cache (`PDF_PAGE_CACHE`, max 24 pages keyed by `(path, file_len, mtime, page_idx)`), coalescing background stamp preview worker (`STAMP_PREVIEW_QUEUE` + `HANDWRITTEN_PNG_CACHE`), and integration/security tests.
 - **`src/pdf.rs`**: PDF manipulation (`lopdf`), preview rendering (`hayro`), visual stamping (`stamp_pdf_file`), signing (`sign_pdf_file`), and verification (`verify_pdf_file`).
-- **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SIGN_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
+- **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SIGIL_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
 - **`src/crypto.rs`**: Private key loading, signing, verification, and generation for OpenSSH, PEM/PKCS#8 (Ed25519, RSA, ECDSA P-256), and OpenPGP. Derives a deterministic P-256 CMS key for non-RSA/non-P256 keys.
 - **`src/stamp.rs`**: Software RGBA stamp rasterizer (`ab_glyph`, system font cached once in `OnceLock<Option<FontVec>>` via `font-kit`) with 4 styles (`Full`, `LightMetadata`, `SignatureOnly`, `MetadataOnly`) rendered at natural aspect ratios (`render_dimensions_px()`), plus checkerboard preview compositing.
-- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sign/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sign\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
+- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sigil/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sigil\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
 
 ---
 
@@ -30,7 +30,7 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 1. **Full Cryptographic CMS Verification**: `verify_pkcs7_detached_signature` must structurally parse `ContentInfo` → `SignedData` → embedded X.509 cert → `SignerInfo`, verify `messageDigest` strictly inside `signedAttrs`, re-tag `signedAttrs` as DER `SET` (`0x31`), and cryptographically verify the ECDSA-P256 or RSA-SHA256 signature. Never downgrade to substring matching.
 2. **Full-File `/ByteRange` Coverage**: `verify_pdf_file` must reject negative/overflowing offsets, `r0 != 0`, `r2 + len2 != raw_bytes.len()` (blocks appended incremental updates), or gaps not bounded by `<` and `>`.
-3. **Mandatory Native Signature Check**: When `/PdfSignMeta` declares a `PublicKey`, `OID_PDF_SIGN_NATIVE_SIG` must be present in `unsignedAttrs` and cryptographically valid.
+3. **Mandatory Native Signature Check**: When `/PdfSigilMeta` declares a `PublicKey`, `OID_PDF_SIGIL_NATIVE_SIG` must be present in `unsignedAttrs` and cryptographically valid.
 4. **Private Key Safety**:
    - Create private keys atomically with mode `0o600` on Unix (`write_private_file`) — never `fs::write` followed by `chmod`.
    - Reject non-empty passphrases for PEM key generation (`PemEd25519`, `PemRsa2048`) rather than silently writing plaintext keys.

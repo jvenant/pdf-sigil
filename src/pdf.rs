@@ -213,9 +213,9 @@ pub fn sign_pdf_file(
 
     let first_page_id = page_ids[0];
 
-    // 3. Attach /PdfSignMeta dictionary to the Catalog (/Root)
+    // 3. Attach /PdfSigilMeta dictionary to the Catalog (/Root)
     let mut meta_dict = Dictionary::new();
-    meta_dict.set("Type", Object::Name(b"PdfSignMeta".to_vec()));
+    meta_dict.set("Type", Object::Name(b"PdfSigilMeta".to_vec()));
     meta_dict.set("Version", pdf_hex_string("2.0"));
     meta_dict.set("Signer", pdf_hex_string(signer_name));
     meta_dict.set("Timestamp", pdf_hex_string(timestamp));
@@ -304,7 +304,7 @@ pub fn sign_pdf_file(
         page_dict.set("Annots", Object::Array(annots));
     }
 
-    // Preserve existing /AcroForm fields when attaching the new signature field & /PdfSignMeta
+    // Preserve existing /AcroForm fields when attaching the new signature field & /PdfSigilMeta
     {
         let mut acroform = doc
             .get_object(root_id)
@@ -331,7 +331,7 @@ pub fn sign_pdf_file(
             .and_then(Object::as_dict_mut)
             .context("PDF /Root is not a dictionary")?;
         root_dict.set("AcroForm", Object::Reference(acroform_id));
-        root_dict.set("PdfSignMeta", Object::Reference(meta_id));
+        root_dict.set("PdfSigilMeta", Object::Reference(meta_id));
     }
 
     // 5. Serialize the PDF into memory and patch /ByteRange and /Contents in-place
@@ -518,7 +518,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         .and_then(Object::as_str)
         .context("Signature dictionary is missing /Contents")?;
 
-    // Check optional /PdfSignMeta for rich key metadata
+    // Check optional /PdfSigilMeta for rich key metadata
     let meta_dict_opt = doc
         .trailer
         .get(b"Root")
@@ -526,7 +526,7 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         .ok()
         .and_then(|root_id| doc.get_object(root_id).ok())
         .and_then(|o| o.as_dict().ok())
-        .and_then(|rd| rd.get(b"PdfSignMeta").ok())
+        .and_then(|rd| rd.get(b"PdfSigilMeta").ok())
         .and_then(|o| resolve_dict(&doc, o));
 
     let meta_or = |key: &[u8], fallback: String| {
@@ -561,11 +561,11 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         }
     };
 
-    // 2. If /PdfSignMeta declares a PublicKey, require and verify the native cryptographic signature
+    // 2. If /PdfSigilMeta declares a PublicKey, require and verify the native cryptographic signature
     if !public_key.is_empty() {
         let Some(native_sig) = native_sig_opt else {
             report.status_summary =
-                "INVALID: /PdfSignMeta specifies a public key, but the native signature attribute is missing from CMS."
+                "INVALID: /PdfSigilMeta specifies a public key, but the native signature attribute is missing from CMS."
                     .to_string();
             return Ok(report);
         };
@@ -664,7 +664,7 @@ fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{}.pdf-sign-tmp-{}-{}", file_name, std::process::id(), nonce));
+    let tmp_path = parent.join(format!(".{}.pdf-sigil-tmp-{}-{}", file_name, std::process::id(), nonce));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp_path)?;

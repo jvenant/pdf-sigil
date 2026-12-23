@@ -4434,7 +4434,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdf-sign"
+name = "pdf-sigil"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",

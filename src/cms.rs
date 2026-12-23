@@ -27,7 +27,7 @@ const OID_MESSAGE_DIGEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x
 const OID_SIGNING_TIME: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05];
 
 // Custom unsigned attribute OID (1.3.6.1.4.1.59999.1) to store the native SSH/PEM/GPG signature
-const OID_PDF_SIGN_NATIVE_SIG: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x83, 0xD4, 0x5F, 0x01];
+const OID_PDF_SIGIL_NATIVE_SIG: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x83, 0xD4, 0x5F, 0x01];
 
 pub enum CmsSigningKey {
     P256(p256::ecdsa::SigningKey),
@@ -106,7 +106,7 @@ pub fn build_pkcs7_detached_signature(
         signer_cn.trim()
     };
 
-    let issuer_and_subject_der = build_x500_name(clean_cn, "pdf-sign");
+    let issuer_and_subject_der = build_x500_name(clean_cn, "pdf-sigil");
 
     // Validity: now - 1 day to now + 10 years
     let now = Utc::now();
@@ -199,7 +199,7 @@ pub fn build_pkcs7_detached_signature(
 
     // unsignedAttrs [1] IMPLICIT containing the native SSH/PEM/GPG signature string
     let unsigned_attr_native = der_sequence(&[
-        der_oid(OID_PDF_SIGN_NATIVE_SIG),
+        der_oid(OID_PDF_SIGIL_NATIVE_SIG),
         der_set(&[der_utf8_string(native_sig_encoded)]),
     ]);
     let unsigned_attrs_implicit = der_tlv(0xA1, &unsigned_attr_native);
@@ -248,7 +248,7 @@ struct X509CertInfo<'a> {
 /// 2. the CMS signature over `signedAttrs` (re-tagged as DER `SET`) cryptographically verifies
 ///    against the matched embedded X.509 certificate's public key.
 ///
-/// Returns the optional `OID_PDF_SIGN_NATIVE_SIG` value from `unsignedAttrs`.
+/// Returns the optional `OID_PDF_SIGIL_NATIVE_SIG` value from `unsignedAttrs`.
 pub fn verify_pkcs7_detached_signature(
     cms_der: &[u8],
     expected_byte_range_sha256: &[u8; 32],
@@ -394,7 +394,7 @@ pub fn verify_pkcs7_detached_signature(
                 parse_der_tlv(ua_rest).context("Malformed attribute in unsignedAttrs")?;
             if a_tag == 0x30 {
                 if let Some((0x06, oid, _, vr)) = parse_der_tlv(a_body) {
-                    if oid == OID_PDF_SIGN_NATIVE_SIG {
+                    if oid == OID_PDF_SIGIL_NATIVE_SIG {
                         if let Some((0x31, set_body, _, _)) = parse_der_tlv(vr) {
                             if let Some((0x0C, str_bytes, _, _)) = parse_der_tlv(set_body) {
                                 let s = std::str::from_utf8(str_bytes)

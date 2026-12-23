@@ -1742,7 +1742,7 @@ mod tests {
     use lopdf::{Document, Object};
 
     fn make_test_dir(name: &str) -> anyhow::Result<PathBuf> {
-        let dir = std::env::temp_dir().join(format!("pdf_sign_test_{}", name));
+        let dir = std::env::temp_dir().join(format!("pdf_sigil_test_{}", name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -1905,7 +1905,7 @@ mod tests {
         // 3. Corrupt the CMS ECDSA signature bytes inside /Contents while leaving messageDigest intact
         {
             let mut corrupted = orig_bytes.clone();
-            // Locate /Contents <...> hex block and flip a hex char in the CMS signature (just before OID_PDF_SIGN_NATIVE_SIG)
+            // Locate /Contents <...> hex block and flip a hex char in the CMS signature (just before OID_PDF_SIGIL_NATIVE_SIG)
             let native_oid_hex = b"06092B0601040183D45F01";
             let oid_pos = corrupted
                 .windows(native_oid_hex.len())
@@ -1920,7 +1920,7 @@ mod tests {
             assert!(rep.is_signed && !rep.signature_valid, "corrupted CMS signature must fail cryptographic verification");
         }
 
-        // 4. Strip OID_PDF_SIGN_NATIVE_SIG from /Contents (keeping CMS signature valid!)
+        // 4. Strip OID_PDF_SIGIL_NATIVE_SIG from /Contents (keeping CMS signature valid!)
         {
             let mut stripped = orig_bytes.clone();
             let native_oid_hex = b"06092B0601040183D45F01";
@@ -1928,14 +1928,14 @@ mod tests {
                 .windows(native_oid_hex.len())
                 .position(|w| w == native_oid_hex)
                 .expect("expected native signature OID in /Contents hex");
-            // Change OID last byte from 01 -> 02 so OID_PDF_SIGN_NATIVE_SIG is absent
+            // Change OID last byte from 01 -> 02 so OID_PDF_SIGIL_NATIVE_SIG is absent
             stripped[oid_pos + native_oid_hex.len() - 1] = b'2';
             let p = temp_dir.join("stripped_native_sig.pdf");
             std::fs::write(&p, &stripped)?;
             let rep = verify_pdf_file(&p)?;
             assert!(
                 rep.is_signed && !rep.signature_valid,
-                "stripping native signature attribute must fail when /PdfSignMeta has PublicKey"
+                "stripping native signature attribute must fail when /PdfSigilMeta has PublicKey"
             );
         }
 
@@ -2081,7 +2081,7 @@ mod tests {
         assert!(!rep.signature_valid);
         assert_eq!(rep.page_count, 3);
 
-        // Verify the output PDF is valid, has 3 pages, has no /Sig or /PdfSignMeta, and has embedded stamp XObjects
+        // Verify the output PDF is valid, has 3 pages, has no /Sig or /PdfSigilMeta, and has embedded stamp XObjects
         let verify_rep = verify_pdf_file(&stamped_pdf)?;
         assert!(!verify_rep.is_encrypted);
         assert!(!verify_rep.is_signed);
@@ -2091,7 +2091,7 @@ mod tests {
         let doc = Document::load(&stamped_pdf)?;
         let root_id = doc.trailer.get(b"Root")?.as_reference()?;
         let root_dict = doc.get_object(root_id)?.as_dict()?;
-        assert!(!root_dict.has(b"PdfSignMeta"));
+        assert!(!root_dict.has(b"PdfSigilMeta"));
         assert!(!root_dict.has(b"AcroForm"));
 
         let first_page_id = *doc.get_pages().values().next().unwrap();

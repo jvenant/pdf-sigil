@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
-const SSH_NAMESPACE: &str = "pdf-sign-v1";
+const SSH_NAMESPACE: &str = "pdf-sigil-v1";
 
 #[derive(Debug, Clone)]
 pub struct KeyMetadata {
@@ -241,7 +241,7 @@ impl LoadedKeyBundle {
                 Ok(CmsSigningKey::P256(derive_p256_from_seed(&seed)?))
             }
             LoadedPrivateKey::OpenPgp { .. } => {
-                let sig_seed = self.sign_digest(b"PDF-SIGN-X509-CMS-DERIVATION-V1")?;
+                let sig_seed = self.sign_digest(b"PDF-SIGIL-X509-CMS-DERIVATION-V1")?;
                 Ok(CmsSigningKey::P256(derive_p256_from_seed(
                     sig_seed.as_bytes(),
                 )?))
@@ -253,7 +253,7 @@ impl LoadedKeyBundle {
 fn derive_p256_from_seed(seed: &[u8]) -> Result<p256::ecdsa::SigningKey> {
     for counter in 0u32..256 {
         let mut hasher = Sha256::new();
-        hasher.update(b"PDF-SIGN-P256-KEY-DERIVE-V1:");
+        hasher.update(b"PDF-SIGIL-P256-KEY-DERIVE-V1:");
         hasher.update(counter.to_be_bytes());
         hasher.update(seed);
         let candidate: [u8; 32] = hasher.finalize().into();
@@ -373,7 +373,7 @@ pub fn verify_digest_signature(
 fn build_openpgp_bundle(secret_key: SignedSecretKey, passphrase: &str) -> Result<LoadedKeyBundle> {
     // Validate that the passphrase can unlock the OpenPGP secret key immediately on load
     let pw_check = passphrase.to_string();
-    let probe_digest = Sha256::digest(b"pdf-sign-openpgp-unlock-check");
+    let probe_digest = Sha256::digest(b"pdf-sigil-openpgp-unlock-check");
     secret_key
         .create_signature(move || pw_check.clone(), PgpHashAlgorithm::SHA2_256, &probe_digest)
         .context("Failed to unlock OpenPGP secret key (missing or wrong passphrase?)")?;
