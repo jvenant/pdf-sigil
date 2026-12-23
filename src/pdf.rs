@@ -20,9 +20,6 @@ const BYTE_RANGE_PLACEHOLDER: &[u8] = b"[0 1000000000 1000000000 1000000000]";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StampPreset {
     BottomRight,
-    BottomLeft,
-    TopRight,
-    TopLeft,
     Custom,
 }
 
@@ -69,9 +66,38 @@ pub struct PdfVerificationReport {
     pub content_digest_hex: String,
 }
 
+impl PdfVerificationReport {
+    fn unsigned(page_count: usize, status_summary: String) -> Self {
+        Self {
+            is_encrypted: false,
+            is_signed: false,
+            signature_valid: false,
+            status_summary,
+            signer: "-".to_string(),
+            timestamp: "-".to_string(),
+            key_name: String::new(),
+            key_format: "-".to_string(),
+            algorithm: "-".to_string(),
+            fingerprint: "-".to_string(),
+            page_count,
+            content_digest_hex: "-".to_string(),
+        }
+    }
+
+    fn invalid_sig(page_count: usize, status_summary: String, signer: String, timestamp: String) -> Self {
+        Self {
+            is_signed: true,
+            key_format: "PKCS#7".to_string(),
+            signer,
+            timestamp,
+            ..Self::unsigned(page_count, status_summary)
+        }
+    }
+}
+
 fn load_and_stamp_document(
     input_pdf: &Path,
-    stamp_images_by_png_and_style: &[[RgbaImage; 4]],
+    stamp_images_by_png_and_style: &HashMap<usize, [RgbaImage; 4]>,
     base_page_stamps: &[StampPlacement],
     page_overrides: &HashMap<usize, Vec<StampPlacement>>,
 ) -> Result<(Document, Vec<ObjectId>, usize)> {
@@ -94,7 +120,6 @@ fn load_and_stamp_document(
 
     // 1. Lazily create shared PDF Image XObjects for any (png_index, style_index) used in the document
     let mut xobjects_map: HashMap<(usize, usize), ObjectId> = HashMap::new();
-    let max_png_idx = stamp_images_by_png_and_style.len() - 1;
 
     // 2. Stamp every page in the PDF (using per-page stamp list if overridden, or Page 1's stamp list)
     let page_ids: Vec<ObjectId> = pages.values().copied().collect();
@@ -108,18 +133,21 @@ fn load_and_stamp_document(
             continue;
         }
         for sp in stamps_for_page {
-            let p_idx = sp.png_index.min(max_png_idx);
+            let p_idx = if stamp_images_by_png_and_style.contains_key(&sp.png_index) {
+                sp.png_index
+            } else {
+                0
+            };
             let s_idx = (sp.style.index() as usize).min(3);
             if let std::collections::hash_map::Entry::Vacant(e) = xobjects_map.entry((p_idx, s_idx))
             {
-                let xobj_id = add_rgba_image_xobject(
-                    &mut doc,
-                    &stamp_images_by_png_and_style[p_idx][s_idx],
-                )?;
-                e.insert(xobj_id);
+                if let Some(imgs) = stamp_images_by_png_and_style.get(&p_idx) {
+                    let xobj_id = add_rgba_image_xobject(&mut doc, &imgs[s_idx])?;
+                    e.insert(xobj_id);
+                }
             }
         }
-        stamp_single_page(&mut doc, *page_id, &xobjects_map, max_png_idx, stamps_for_page)?;
+        stamp_single_page(&mut doc, *page_id, &xobjects_map, stamps_for_page)?;
         stamped_pages += 1;
     }
 
@@ -129,7 +157,7 @@ fn load_and_stamp_document(
 pub fn stamp_pdf_file(
     input_pdf: &Path,
     output_pdf: &Path,
-    stamp_images_by_png_and_style: &[[RgbaImage; 4]],
+    stamp_images_by_png_and_style: &HashMap<usize, [RgbaImage; 4]>,
     base_page_stamps: &[StampPlacement],
     page_overrides: &HashMap<usize, Vec<StampPlacement>>,
 ) -> Result<PdfVerificationReport> {
@@ -161,27 +189,14 @@ pub fn stamp_pdf_file(
         )
     };
 
-    Ok(PdfVerificationReport {
-        is_encrypted: false,
-        is_signed: false,
-        signature_valid: false,
-        status_summary,
-        signer: "-".to_string(),
-        timestamp: "-".to_string(),
-        key_name: String::new(),
-        key_format: "-".to_string(),
-        algorithm: "-".to_string(),
-        fingerprint: "-".to_string(),
-        page_count: page_ids.len(),
-        content_digest_hex: "-".to_string(),
-    })
+    Ok(PdfVerificationReport::unsigned(page_ids.len(), status_summary))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn sign_pdf_file(
     input_pdf: &Path,
     output_pdf: &Path,
-    stamp_images_by_png_and_style: &[[RgbaImage; 4]],
+    stamp_images_by_png_and_style: &HashMap<usize, [RgbaImage; 4]>,
     base_page_stamps: &[StampPlacement],
     page_overrides: &HashMap<usize, Vec<StampPlacement>>,
     key_bundle: &LoadedKeyBundle,
@@ -276,57 +291,36 @@ pub fn sign_pdf_file(
 
     // Attach sig_field_id to first page's /Annots
     {
-        let existing_annots = doc
+        let mut annots = doc
             .get_object(first_page_id)
             .and_then(Object::as_dict)
             .ok()
-            .and_then(|d| d.get(b"Annots").ok().cloned());
-        let new_annots = match existing_annots {
-            Some(Object::Array(mut arr)) => {
-                arr.push(Object::Reference(sig_field_id));
-                Object::Array(arr)
-            }
-            Some(Object::Reference(ref_id)) => {
-                if let Ok(Object::Array(mut arr)) = doc.get_object(ref_id).cloned() {
-                    arr.push(Object::Reference(sig_field_id));
-                    Object::Array(arr)
-                } else {
-                    Object::Array(vec![Object::Reference(sig_field_id)])
-                }
-            }
-            _ => Object::Array(vec![Object::Reference(sig_field_id)]),
-        };
+            .and_then(|d| d.get(b"Annots").ok())
+            .and_then(|o| resolve_array(&doc, o))
+            .cloned()
+            .unwrap_or_default();
+        annots.push(Object::Reference(sig_field_id));
         let page_dict = doc.get_object_mut(first_page_id)?.as_dict_mut()?;
-        page_dict.set("Annots", new_annots);
+        page_dict.set("Annots", Object::Array(annots));
     }
 
     // Preserve existing /AcroForm fields when attaching the new signature field & /PdfSignMeta
     {
-        let existing_acroform = doc
+        let mut acroform = doc
             .get_object(root_id)
             .and_then(Object::as_dict)
             .ok()
-            .and_then(|rd| rd.get(b"AcroForm").ok().cloned());
+            .and_then(|rd| rd.get(b"AcroForm").ok())
+            .and_then(|o| resolve_dict(&doc, o))
+            .cloned()
+            .unwrap_or_default();
 
-        let mut acroform = match existing_acroform {
-            Some(Object::Dictionary(d)) => d,
-            Some(Object::Reference(af_id)) => doc
-                .get_object(af_id)
-                .and_then(Object::as_dict)
-                .cloned()
-                .unwrap_or_default(),
-            _ => Dictionary::new(),
-        };
-
-        let mut fields = match acroform.get(b"Fields").ok().cloned() {
-            Some(Object::Array(arr)) => arr,
-            Some(Object::Reference(f_id)) => doc
-                .get_object(f_id)
-                .and_then(Object::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let mut fields = acroform
+            .get(b"Fields")
+            .ok()
+            .and_then(|o| resolve_array(&doc, o))
+            .cloned()
+            .unwrap_or_default();
         fields.push(Object::Reference(sig_field_id));
         acroform.set("Fields", Object::Array(fields));
         acroform.set("SigFlags", Object::Integer(3));
@@ -442,39 +436,19 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
     if doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
         return Ok(PdfVerificationReport {
             is_encrypted: true,
-            is_signed: false,
-            signature_valid: false,
-            status_summary: "Protected PDF: Document is encrypted and prevents editing.".to_string(),
-            signer: "-".to_string(),
-            timestamp: "-".to_string(),
-            key_name: String::new(),
-            key_format: "-".to_string(),
-            algorithm: "-".to_string(),
-            fingerprint: "-".to_string(),
-            page_count: total_pages,
-            content_digest_hex: "-".to_string(),
+            ..PdfVerificationReport::unsigned(
+                total_pages,
+                "Protected PDF: Document is encrypted and prevents editing.".to_string(),
+            )
         });
     }
 
     // Deterministically locate the active /Type /Sig dictionary (AcroForm fields first, else sorted ObjectId)
-    let sig_dict = match find_primary_sig_dict(&doc) {
-        Some(d) => d,
-        None => {
-            return Ok(PdfVerificationReport {
-                is_encrypted: false,
-                is_signed: false,
-                signature_valid: false,
-                status_summary: "No digital signature (/Type /Sig) found in this PDF.".to_string(),
-                signer: "-".to_string(),
-                timestamp: "-".to_string(),
-                key_name: String::new(),
-                key_format: "-".to_string(),
-                algorithm: "-".to_string(),
-                fingerprint: "-".to_string(),
-                page_count: total_pages,
-                content_digest_hex: "-".to_string(),
-            });
-        }
+    let Some(sig_dict) = find_primary_sig_dict(&doc) else {
+        return Ok(PdfVerificationReport::unsigned(
+            total_pages,
+            "No digital signature (/Type /Sig) found in this PDF.".to_string(),
+        ));
     };
 
     // Extract /ByteRange [r0, len1, r2, len2] with strict overflow and full-file coverage checks
@@ -501,21 +475,12 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
     ) {
         (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
         _ => {
-            return Ok(PdfVerificationReport {
-                is_encrypted: false,
-                is_signed: true,
-                signature_valid: false,
-                status_summary: "INVALID: /ByteRange contains negative or non-integer values."
-                    .to_string(),
-                signer: get_dict_string(sig_dict, b"Name"),
-                timestamp: get_dict_string(sig_dict, b"M"),
-                key_name: String::new(),
-                key_format: "PKCS#7".to_string(),
-                algorithm: "-".to_string(),
-                fingerprint: "-".to_string(),
-                page_count: total_pages,
-                content_digest_hex: "-".to_string(),
-            });
+            return Ok(PdfVerificationReport::invalid_sig(
+                total_pages,
+                "INVALID: /ByteRange contains negative or non-integer values.".to_string(),
+                get_dict_string(sig_dict, b"Name"),
+                get_dict_string(sig_dict, b"M"),
+            ));
         }
     };
 
@@ -533,22 +498,13 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
     };
 
     if !bounds_ok {
-        return Ok(PdfVerificationReport {
-            is_encrypted: false,
-            is_signed: true,
-            signature_valid: false,
-            status_summary:
-                "INVALID: /ByteRange does not cover the entire PDF file (possible incremental update or tampering)."
-                    .to_string(),
-            signer: get_dict_string(sig_dict, b"Name"),
-            timestamp: get_dict_string(sig_dict, b"M"),
-            key_name: String::new(),
-            key_format: "PKCS#7".to_string(),
-            algorithm: "-".to_string(),
-            fingerprint: "-".to_string(),
-            page_count: total_pages,
-            content_digest_hex: "-".to_string(),
-        });
+        return Ok(PdfVerificationReport::invalid_sig(
+            total_pages,
+            "INVALID: /ByteRange does not cover the entire PDF file (possible incremental update or tampering)."
+                .to_string(),
+            get_dict_string(sig_dict, b"Name"),
+            get_dict_string(sig_dict, b"M"),
+        ));
     }
 
     let mut hasher = Sha256::new();
@@ -571,159 +527,102 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         .and_then(|root_id| doc.get_object(root_id).ok())
         .and_then(|o| o.as_dict().ok())
         .and_then(|rd| rd.get(b"PdfSignMeta").ok())
-        .and_then(|o| o.as_reference().ok())
-        .and_then(|meta_id| doc.get_object(meta_id).ok())
-        .and_then(|o| o.as_dict().ok());
+        .and_then(|o| resolve_dict(&doc, o));
 
-    let signer = meta_dict_opt
-        .map(|d| get_dict_string(d, b"Signer"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| get_dict_string(sig_dict, b"Name"));
-    let timestamp = meta_dict_opt
-        .map(|d| get_dict_string(d, b"Timestamp"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| get_dict_string(sig_dict, b"M"));
-    let key_name = meta_dict_opt
-        .map(|d| get_dict_string(d, b"KeyName"))
-        .unwrap_or_default();
-    let key_format = meta_dict_opt
-        .map(|d| get_dict_string(d, b"KeyFormat"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "PKCS#7 / CMS".to_string());
-    let algorithm = meta_dict_opt
-        .map(|d| get_dict_string(d, b"Algorithm"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "X.509 SHA-256".to_string());
-    let fingerprint = meta_dict_opt
-        .map(|d| get_dict_string(d, b"Fingerprint"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "-".to_string());
-    let public_key = meta_dict_opt
-        .map(|d| get_dict_string(d, b"PublicKey"))
-        .unwrap_or_default();
+    let meta_or = |key: &[u8], fallback: String| {
+        meta_dict_opt
+            .map(|d| get_dict_string(d, key))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+    };
+
+    let mut report = PdfVerificationReport {
+        is_encrypted: false,
+        is_signed: true,
+        signature_valid: false,
+        status_summary: String::new(),
+        signer: meta_or(b"Signer", get_dict_string(sig_dict, b"Name")),
+        timestamp: meta_or(b"Timestamp", get_dict_string(sig_dict, b"M")),
+        key_name: meta_dict_opt.map(|d| get_dict_string(d, b"KeyName")).unwrap_or_default(),
+        key_format: meta_or(b"KeyFormat", "PKCS#7 / CMS".to_string()),
+        algorithm: meta_or(b"Algorithm", "X.509 SHA-256".to_string()),
+        fingerprint: meta_or(b"Fingerprint", "-".to_string()),
+        page_count: total_pages,
+        content_digest_hex: computed_digest_hex,
+    };
+    let public_key = meta_dict_opt.map(|d| get_dict_string(d, b"PublicKey")).unwrap_or_default();
 
     // 1. Cryptographically verify the CMS / PKCS#7 signature & messageDigest over /ByteRange
     let native_sig_opt = match verify_pkcs7_detached_signature(cms_bytes, &byte_range_sha256) {
         Ok(opt) => opt,
         Err(err) => {
-            return Ok(PdfVerificationReport {
-                is_encrypted: false,
-                is_signed: true,
-                signature_valid: false,
-                status_summary: format!("INVALID: {:#}", err),
-                signer,
-                timestamp,
-                key_name,
-                key_format,
-                algorithm,
-                fingerprint,
-                page_count: total_pages,
-                content_digest_hex: computed_digest_hex,
-            });
+            report.status_summary = format!("INVALID: {:#}", err);
+            return Ok(report);
         }
     };
 
     // 2. If /PdfSignMeta declares a PublicKey, require and verify the native cryptographic signature
     if !public_key.is_empty() {
         let Some(native_sig) = native_sig_opt else {
-            return Ok(PdfVerificationReport {
-                is_encrypted: false,
-                is_signed: true,
-                signature_valid: false,
-                status_summary:
-                    "INVALID: /PdfSignMeta specifies a public key, but the native signature attribute is missing from CMS."
-                        .to_string(),
-                signer,
-                timestamp,
-                key_name,
-                key_format,
-                algorithm,
-                fingerprint,
-                page_count: total_pages,
-                content_digest_hex: computed_digest_hex,
-            });
+            report.status_summary =
+                "INVALID: /PdfSignMeta specifies a public key, but the native signature attribute is missing from CMS."
+                    .to_string();
+            return Ok(report);
         };
         if let Err(err) =
-            verify_digest_signature(&key_format, &public_key, &byte_range_sha256, &native_sig)
+            verify_digest_signature(&report.key_format, &public_key, &byte_range_sha256, &native_sig)
         {
-            return Ok(PdfVerificationReport {
-                is_encrypted: false,
-                is_signed: true,
-                signature_valid: false,
-                status_summary: format!("INVALID: {:#}", err),
-                signer,
-                timestamp,
-                key_name,
-                key_format,
-                algorithm,
-                fingerprint,
-                page_count: total_pages,
-                content_digest_hex: computed_digest_hex,
-            });
+            report.status_summary = format!("INVALID: {:#}", err);
+            return Ok(report);
         }
     }
 
-    Ok(PdfVerificationReport {
-        is_encrypted: false,
-        is_signed: true,
-        signature_valid: true,
-        status_summary:
-            "VALID: Standard PKCS#7 (/ByteRange) & cryptographic key signature verified."
-                .to_string(),
-        signer,
-        timestamp,
-        key_name,
-        key_format,
-        algorithm,
-        fingerprint,
-        page_count: total_pages,
-        content_digest_hex: computed_digest_hex,
-    })
+    report.signature_valid = true;
+    report.status_summary =
+        "VALID: Standard PKCS#7 (/ByteRange) & cryptographic key signature verified.".to_string();
+    Ok(report)
+}
+
+fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Dictionary> {
+    match obj {
+        Object::Dictionary(d) => Some(d),
+        Object::Reference(id) => doc.get_object(*id).and_then(Object::as_dict).ok(),
+        _ => None,
+    }
+}
+
+fn resolve_array<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Vec<Object>> {
+    match obj {
+        Object::Array(arr) => Some(arr),
+        Object::Reference(id) => doc.get_object(*id).and_then(Object::as_array).ok(),
+        _ => None,
+    }
+}
+
+fn acroform_field_dicts(doc: &Document, root_id: ObjectId) -> Vec<&Dictionary> {
+    let Ok(root_dict) = doc.get_object(root_id).and_then(Object::as_dict) else {
+        return Vec::new();
+    };
+    let Some(af) = root_dict.get(b"AcroForm").ok().and_then(|o| resolve_dict(doc, o)) else {
+        return Vec::new();
+    };
+    let Some(fields) = af.get(b"Fields").ok().and_then(|o| resolve_array(doc, o)) else {
+        return Vec::new();
+    };
+    fields.iter().filter_map(|f| resolve_dict(doc, f)).collect()
+}
+
+fn is_sig_dict(dict: &Dictionary) -> bool {
+    dict.type_name().ok() == Some("Sig") || (dict.has(b"ByteRange") && dict.has(b"Contents"))
 }
 
 fn find_primary_sig_dict(doc: &Document) -> Option<&Dictionary> {
     // Prefer signature dictionaries referenced via /Root -> /AcroForm -> /Fields (last signature wins)
     if let Ok(root_id) = doc.trailer.get(b"Root").and_then(Object::as_reference) {
-        if let Ok(root_dict) = doc.get_object(root_id).and_then(Object::as_dict) {
-            let acroform_opt = match root_dict.get(b"AcroForm").ok() {
-                Some(Object::Dictionary(d)) => Some(d),
-                Some(Object::Reference(af_id)) => {
-                    doc.get_object(*af_id).and_then(Object::as_dict).ok()
-                }
-                _ => None,
-            };
-            if let Some(af) = acroform_opt {
-                let fields_opt = match af.get(b"Fields").ok() {
-                    Some(Object::Array(arr)) => Some(arr),
-                    Some(Object::Reference(f_id)) => {
-                        doc.get_object(*f_id).and_then(Object::as_array).ok()
-                    }
-                    _ => None,
-                };
-                if let Some(fields) = fields_opt {
-                    for field_ref in fields.iter().rev() {
-                        let field_dict = match field_ref {
-                            Object::Reference(id) => doc.get_object(*id).and_then(Object::as_dict).ok(),
-                            Object::Dictionary(d) => Some(d),
-                            _ => None,
-                        };
-                        if let Some(fd) = field_dict {
-                            let v_dict = match fd.get(b"V").ok() {
-                                Some(Object::Reference(v_id)) => {
-                                    doc.get_object(*v_id).and_then(Object::as_dict).ok()
-                                }
-                                Some(Object::Dictionary(d)) => Some(d),
-                                _ => None,
-                            };
-                            if let Some(vd) = v_dict {
-                                if vd.type_name().ok() == Some("Sig")
-                                    || (vd.has(b"ByteRange") && vd.has(b"Contents"))
-                                {
-                                    return Some(vd);
-                                }
-                            }
-                        }
-                    }
+        for fd in acroform_field_dicts(doc, root_id).into_iter().rev() {
+            if let Some(vd) = fd.get(b"V").ok().and_then(|o| resolve_dict(doc, o)) {
+                if is_sig_dict(vd) {
+                    return Some(vd);
                 }
             }
         }
@@ -733,16 +632,7 @@ fn find_primary_sig_dict(doc: &Document) -> Option<&Dictionary> {
     let mut sig_ids: Vec<ObjectId> = doc
         .objects
         .iter()
-        .filter_map(|(&id, obj)| {
-            let dict = obj.as_dict().ok()?;
-            if dict.type_name().ok() == Some("Sig")
-                || (dict.has(b"ByteRange") && dict.has(b"Contents"))
-            {
-                Some(id)
-            } else {
-                None
-            }
-        })
+        .filter_map(|(&id, obj)| obj.as_dict().ok().filter(|d| is_sig_dict(d)).map(|_| id))
         .collect();
     sig_ids.sort();
     sig_ids
@@ -752,47 +642,16 @@ fn find_primary_sig_dict(doc: &Document) -> Option<&Dictionary> {
 }
 
 fn next_unique_sig_field_name(doc: &Document, root_id: ObjectId) -> String {
-    let mut existing = HashSet::new();
-    if let Ok(root_dict) = doc.get_object(root_id).and_then(Object::as_dict) {
-        let acroform_opt = match root_dict.get(b"AcroForm").ok() {
-            Some(Object::Dictionary(d)) => Some(d),
-            Some(Object::Reference(af_id)) => doc.get_object(*af_id).and_then(Object::as_dict).ok(),
-            _ => None,
-        };
-        if let Some(af) = acroform_opt {
-            let fields_opt = match af.get(b"Fields").ok() {
-                Some(Object::Array(arr)) => Some(arr),
-                Some(Object::Reference(f_id)) => {
-                    doc.get_object(*f_id).and_then(Object::as_array).ok()
-                }
-                _ => None,
-            };
-            if let Some(fields) = fields_opt {
-                for field_ref in fields {
-                    let fd = match field_ref {
-                        Object::Reference(id) => doc.get_object(*id).and_then(Object::as_dict).ok(),
-                        Object::Dictionary(d) => Some(d),
-                        _ => None,
-                    };
-                    if let Some(d) = fd {
-                        let name = get_dict_string(d, b"T");
-                        if !name.is_empty() {
-                            existing.insert(name);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let existing: HashSet<String> = acroform_field_dicts(doc, root_id)
+        .into_iter()
+        .map(|d| get_dict_string(d, b"T"))
+        .filter(|name| !name.is_empty())
+        .collect();
 
-    let mut idx = 1usize;
-    loop {
-        let candidate = format!("Signature{}", idx);
-        if !existing.contains(&candidate) {
-            return candidate;
-        }
-        idx += 1;
-    }
+    (1usize..)
+        .map(|idx| format!("Signature{}", idx))
+        .find(|candidate| !existing.contains(candidate))
+        .unwrap()
 }
 
 fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -975,9 +834,6 @@ pub fn compute_stamp_xy(page_w: f32, page_h: f32, placement: &StampPlacement) ->
 
     match placement.preset {
         StampPreset::BottomRight => ((page_w - w - m).max(0.0), m),
-        StampPreset::BottomLeft => (m, m),
-        StampPreset::TopRight => ((page_w - w - m).max(0.0), (page_h - h - m).max(0.0)),
-        StampPreset::TopLeft => (m, (page_h - h - m).max(0.0)),
         StampPreset::Custom => (
             placement.custom_x_pt.clamp(0.0, (page_w - w).max(0.0)),
             placement.custom_y_pt.clamp(0.0, (page_h - h).max(0.0)),
@@ -989,7 +845,6 @@ fn stamp_single_page(
     doc: &mut Document,
     page_id: ObjectId,
     xobjects_map: &HashMap<(usize, usize), ObjectId>,
-    max_png_idx: usize,
     placements: &[StampPlacement],
 ) -> Result<()> {
     let (x0, y0, box_w, box_h) = get_page_display_box(doc, page_id);
@@ -1004,9 +859,12 @@ fn stamp_single_page(
     let mut draw_ops = String::from("\nQ\n");
     let mut drew_any = false;
     for placement in placements {
-        let p_idx = placement.png_index.min(max_png_idx);
         let s_idx = (placement.style.index() as usize).min(3);
-        let Some(&stamp_xobject_id) = xobjects_map.get(&(p_idx, s_idx)) else {
+        let Some((p_idx, &stamp_xobject_id)) = xobjects_map
+            .get(&(placement.png_index, s_idx))
+            .map(|id| (placement.png_index, id))
+            .or_else(|| xobjects_map.get(&(0, s_idx)).map(|id| (0, id)))
+        else {
             continue;
         };
         let xobj_name = format!("SigStampImg_{}_{}", p_idx, s_idx);
@@ -1112,24 +970,12 @@ fn ensure_page_xobject_resource(
         .ok()
         .and_then(|o| o.as_reference().ok());
 
-    let res_dict_target_id = if let Some(res_id) = res_ref_opt {
-        res_id
-    } else {
-        page_id
-    };
-
-    let xobj_ref_opt = if res_dict_target_id == page_id {
-        doc.get_object(page_id)?
-            .as_dict()?
-            .get(b"Resources")?
-            .as_dict()
-            .ok()
-            .and_then(|rd| rd.get(b"XObject").ok())
-            .and_then(|xo| xo.as_reference().ok())
-    } else {
-        doc.get_object(res_dict_target_id)?
-            .as_dict()
-            .ok()
+    let xobj_ref_opt = {
+        let res_dict_opt = match res_ref_opt {
+            Some(res_id) => doc.get_object(res_id).and_then(Object::as_dict).ok(),
+            None => doc.get_object(page_id)?.as_dict()?.get(b"Resources").ok().and_then(|o| o.as_dict().ok()),
+        };
+        res_dict_opt
             .and_then(|rd| rd.get(b"XObject").ok())
             .and_then(|xo| xo.as_reference().ok())
     };
@@ -1140,22 +986,15 @@ fn ensure_page_xobject_resource(
         return Ok(());
     }
 
-    if res_dict_target_id == page_id {
-        let page_dict = doc.get_object_mut(page_id)?.as_dict_mut()?;
-        let res_dict = page_dict.get_mut(b"Resources")?.as_dict_mut()?;
-        if !res_dict.has(b"XObject") {
-            res_dict.set("XObject", Object::Dictionary(Dictionary::new()));
-        }
-        let xobj_dict = res_dict.get_mut(b"XObject")?.as_dict_mut()?;
-        xobj_dict.set(xobj_name.to_vec(), Object::Reference(xobj_id));
-    } else {
-        let res_dict = doc.get_object_mut(res_dict_target_id)?.as_dict_mut()?;
-        if !res_dict.has(b"XObject") {
-            res_dict.set("XObject", Object::Dictionary(Dictionary::new()));
-        }
-        let xobj_dict = res_dict.get_mut(b"XObject")?.as_dict_mut()?;
-        xobj_dict.set(xobj_name.to_vec(), Object::Reference(xobj_id));
+    let res_dict = match res_ref_opt {
+        Some(res_id) => doc.get_object_mut(res_id)?.as_dict_mut()?,
+        None => doc.get_object_mut(page_id)?.as_dict_mut()?.get_mut(b"Resources")?.as_dict_mut()?,
+    };
+    if !res_dict.has(b"XObject") {
+        res_dict.set("XObject", Object::Dictionary(Dictionary::new()));
     }
+    let xobj_dict = res_dict.get_mut(b"XObject")?.as_dict_mut()?;
+    xobj_dict.set(xobj_name.to_vec(), Object::Reference(xobj_id));
 
     Ok(())
 }
@@ -1164,16 +1003,8 @@ fn ensure_page_xobject_resource(
 fn get_page_display_box(doc: &Document, page_id: ObjectId) -> (f32, f32, f32, f32) {
     let box_obj = find_inherited_dict_value(doc, page_id, b"CropBox")
         .or_else(|| find_inherited_dict_value(doc, page_id, b"MediaBox"));
-    if let Some(obj) = box_obj {
-        let arr_opt = match obj {
-            Object::Array(arr) => Some(arr),
-            Object::Reference(r) => doc
-                .get_object(r)
-                .ok()
-                .and_then(|o| o.as_array().ok().cloned()),
-            _ => None,
-        };
-        if let Some(arr) = arr_opt {
+    if let Some(ref obj) = box_obj {
+        if let Some(arr) = resolve_array(doc, obj) {
             if arr.len() >= 4 {
                 let x0 = obj_to_f32(&arr[0]).unwrap_or(0.0);
                 let y0 = obj_to_f32(&arr[1]).unwrap_or(0.0);

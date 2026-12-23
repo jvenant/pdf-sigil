@@ -7,17 +7,17 @@ pub mod settings;
 pub mod stamp;
 
 use chrono::Local;
-use crypto::{generate_keypair, load_private_key_from_path, KeyGenKind};
+use crypto::{generate_keypair, load_private_key_from_path, KeyGenKind, KeyMetadata};
 use image::RgbaImage;
 use pdf::{compute_stamp_xy, get_first_page_dimensions, render_pdf_page_preview, sign_pdf_file, stamp_pdf_file, verify_pdf_file, StampPlacement, StampPreset};
 use settings::AppSettings;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use stamp::{composite_over_checkerboard, load_handwritten_png, render_signature_stamp_styled, StampData, StampStyle};
+use stamp::{composite_over_checkerboard, load_handwritten_png, render_all_styles, StampData, StampStyle};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAX_CACHED_PDF_PAGES: usize = 24;
@@ -28,7 +28,7 @@ type PngCacheKey = (String, u64, u128);
 
 #[derive(Clone)]
 struct CachedPagePreview {
-    image: RgbaImage,
+    image: Arc<RgbaImage>,
     width_pt: f32,
     height_pt: f32,
     page_count: usize,
@@ -51,8 +51,9 @@ static STAMP_PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
 static STAMP_PREVIEW_QUEUE: LazyLock<(Mutex<Option<StampPreviewJob>>, Condvar)> = LazyLock::new(|| (Mutex::new(None), Condvar::new()));
 static STAMP_PREVIEW_WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum ActiveDragAction {
+    #[default]
     None,
     Move {
         idx: usize,
@@ -74,40 +75,34 @@ struct SavedKeyEntry {
     passphrase: String, // RAM-only; never written to settings.conf
 }
 
-#[derive(PartialEq, Eq)]
-struct PreviewKey {
-    png_paths: Vec<String>,
-    signer_name: String,
-    key_name: String,
-    algorithm: String,
-    fingerprint: String,
-    bg_opacity_percent: u8,
-    has_signing_key: bool,
+#[derive(Default)]
+struct AppState {
+    last_rendered_pdf_page: Option<PageCacheKey>,
+    page_1_stamps: Vec<StampPlacement>,
+    page_stamp_overrides: HashMap<usize, Vec<StampPlacement>>,
+    saved_key_entries: Vec<SavedKeyEntry>,
+    active_key_meta: Option<KeyMetadata>,
+    signature_png_paths: Vec<String>,
+    style_on_page_slint_images: Vec<[Image; 4]>,
+    active_drag_action: ActiveDragAction,
+    last_preview: Option<(Vec<String>, StampData)>,
+    manual_signer_name: String,
 }
 
 thread_local! {
-    static LAST_RENDERED_PDF_PAGE: RefCell<Option<PageCacheKey>> = const { RefCell::new(None) };
-    static PAGE_1_STAMPS: RefCell<Vec<StampPlacement>> = const { RefCell::new(Vec::new()) };
-    static PAGE_STAMP_OVERRIDES: RefCell<HashMap<usize, Vec<StampPlacement>>> =
-        RefCell::new(HashMap::new());
-    static SAVED_KEY_ENTRIES: RefCell<Vec<SavedKeyEntry>> = const { RefCell::new(Vec::new()) };
-    static SIGNATURE_PNG_PATHS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static STYLE_ON_PAGE_SLINT_IMAGES: RefCell<Vec<[Image; 4]>> = const { RefCell::new(Vec::new()) };
-    static ACTIVE_DRAG_ACTION: RefCell<ActiveDragAction> = const { RefCell::new(ActiveDragAction::None) };
-    static LAST_PREVIEW_KEY: RefCell<Option<PreviewKey>> = const { RefCell::new(None) };
-    static MANUAL_SIGNER_NAME: RefCell<String> = const { RefCell::new(String::new()) };
+    static STATE: RefCell<AppState> = RefCell::new(AppState::default());
 }
 
 pub fn get_saved_private_key_paths() -> Vec<String> {
-    SAVED_KEY_ENTRIES.with(|c| c.borrow().iter().map(|e| e.path.clone()).collect())
+    STATE.with(|s| s.borrow().saved_key_entries.iter().map(|e| e.path.clone()).collect())
 }
 
 pub fn get_saved_signature_png_paths() -> Vec<String> {
-    SIGNATURE_PNG_PATHS.with(|c| c.borrow().clone())
+    STATE.with(|s| s.borrow().signature_png_paths.clone())
 }
 
 pub fn get_manual_signer_name() -> String {
-    MANUAL_SIGNER_NAME.with(|c| c.borrow().clone())
+    STATE.with(|s| s.borrow().manual_signer_name.clone())
 }
 
 slint::slint! {
@@ -143,8 +138,9 @@ fn main() -> anyhow::Result<()> {
 
     // Load saved settings from previous run
     let saved_settings = AppSettings::load();
-    SAVED_KEY_ENTRIES.with(|c| {
-        *c.borrow_mut() = saved_settings
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.saved_key_entries = saved_settings
             .private_key_paths
             .iter()
             .map(|p| SavedKeyEntry {
@@ -152,17 +148,13 @@ fn main() -> anyhow::Result<()> {
                 passphrase: String::new(),
             })
             .collect();
-    });
-    SIGNATURE_PNG_PATHS.with(|c| {
-        *c.borrow_mut() = saved_settings.signature_png_paths.clone();
-    });
-    MANUAL_SIGNER_NAME.with(|c| {
-        *c.borrow_mut() = saved_settings.signer_name.clone();
+        st.signature_png_paths = saved_settings.signature_png_paths.clone();
+        st.manual_signer_name = saved_settings.signer_name.clone();
+        st.page_1_stamps.clear();
+        st.page_stamp_overrides.clear();
     });
     saved_settings.apply_to_ui(&app);
     sync_key_labels_to_ui(&app, saved_settings.selected_key_index);
-    PAGE_1_STAMPS.with(|c| c.borrow_mut().clear());
-    PAGE_STAMP_OVERRIDES.with(|c| c.borrow_mut().clear());
 
     // Reload active key metadata (if any saved key exists), then render preview & sync placement
     reload_active_key(&app);
@@ -190,20 +182,8 @@ fn main() -> anyhow::Result<()> {
                 {
                     let file = handle.path().to_path_buf();
                     if let Some(app) = app_weak.upgrade() {
-                        app.set_sign_status_error(false);
-                        app.set_sign_action_succeeded(false);
                         app.set_input_pdf_path(file.to_string_lossy().as_ref().into());
-                        app.set_preview_page_index(0);
-                        app.set_selected_stamp_index(0);
-                        PAGE_1_STAMPS.with(|c| c.borrow_mut().clear());
-                        PAGE_STAMP_OVERRIDES.with(|c| c.borrow_mut().clear());
-                        apply_effective_page_placement_to_ui(&app, 0);
-                        let out = default_output_path(&file, app.get_selected_key_index() > 0);
-                        app.set_output_pdf_path(out.to_string_lossy().as_ref().into());
-                        update_output_pdf_crypto_info(&app);
-                        sync_visual_placement(&app);
-                        update_input_pdf_crypto_info(&app);
-                        AppSettings::capture_from_ui(&app).save();
+                        apply_input_pdf_change(&app, true);
                     }
                 }
             });
@@ -247,14 +227,8 @@ fn main() -> anyhow::Result<()> {
         let app_weak = app.as_weak();
         app.on_select_key_index(move |idx| {
             if let Some(app) = app_weak.upgrade() {
-                app.set_sign_status_error(false);
-                app.set_sign_action_succeeded(false);
                 app.set_selected_key_index(idx.max(0));
-                maybe_sync_default_output_path(&app);
-                reload_active_key(&app);
-                update_stamp_preview_sync(&app);
-                update_output_pdf_crypto_info(&app);
-                AppSettings::capture_from_ui(&app).save();
+                refresh_after_key_change(&app);
             }
         });
     }
@@ -269,8 +243,8 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
                 let remove_pos = (sel - 1) as usize;
-                let removed = SAVED_KEY_ENTRIES.with(|c| {
-                    let mut list = c.borrow_mut();
+                let removed = STATE.with(|s| {
+                    let list = &mut s.borrow_mut().saved_key_entries;
                     if remove_pos < list.len() {
                         list.remove(remove_pos);
                         true
@@ -279,15 +253,8 @@ fn main() -> anyhow::Result<()> {
                     }
                 });
                 if removed {
-                    app.set_sign_status_error(false);
-                    app.set_sign_action_succeeded(false);
-                    let next_sel = (sel - 1).max(0);
-                    sync_key_labels_to_ui(&app, next_sel);
-                    maybe_sync_default_output_path(&app);
-                    reload_active_key(&app);
-                    update_stamp_preview_sync(&app);
-                    update_output_pdf_crypto_info(&app);
-                    AppSettings::capture_from_ui(&app).save();
+                    sync_key_labels_to_ui(&app, (sel - 1).max(0));
+                    refresh_after_key_change(&app);
                 }
             }
         });
@@ -366,14 +333,10 @@ fn main() -> anyhow::Result<()> {
                     Ok(_bundle) => {
                         let sel_idx = (upsert_saved_key(path_str, passphrase) + 1) as i32;
                         sync_key_labels_to_ui(&app, sel_idx);
-                        maybe_sync_default_output_path(&app);
-                        reload_active_key(&app);
-                        update_stamp_preview_sync(&app);
-                        update_output_pdf_crypto_info(&app);
                         app.set_add_key_passphrase("".into());
                         app.set_add_key_status_error(false);
                         app.set_show_key_popup(false);
-                        AppSettings::capture_from_ui(&app).save();
+                        refresh_after_key_change(&app);
                     }
                     Err(err) => {
                         app.set_add_key_status_error(true);
@@ -403,8 +366,8 @@ fn main() -> anyhow::Result<()> {
                 {
                     if let Some(app) = app_weak.upgrade() {
                         let mut last_added_idx = 0usize;
-                        SIGNATURE_PNG_PATHS.with(|c| {
-                            let mut list = c.borrow_mut();
+                        STATE.with(|s| {
+                            let list = &mut s.borrow_mut().signature_png_paths;
                             for h in handles {
                                 let p_str = h.path().to_string_lossy().to_string();
                                 if let Some(pos) = list.iter().position(|x| x == &p_str) {
@@ -432,34 +395,31 @@ fn main() -> anyhow::Result<()> {
             if let Some(app) = app_weak.upgrade() {
                 let target_idx = png_idx_i32.max(0) as usize;
                 if target_idx > 0 {
-                    let removed = SIGNATURE_PNG_PATHS.with(|c| {
-                        let mut list = c.borrow_mut();
+                    let removed = STATE.with(|s| {
+                        let mut st = s.borrow_mut();
                         let remove_pos = target_idx - 1;
-                        if remove_pos < list.len() {
-                            list.remove(remove_pos);
-                            true
-                        } else {
-                            false
+                        if remove_pos >= st.signature_png_paths.len() {
+                            return false;
                         }
+                        st.signature_png_paths.remove(remove_pos);
+                        let remap = |stamps: &mut [StampPlacement]| {
+                            for sp in stamps.iter_mut() {
+                                if sp.png_index == target_idx {
+                                    sp.png_index = 0;
+                                } else if sp.png_index > target_idx {
+                                    sp.png_index -= 1;
+                                }
+                            }
+                        };
+                        remap(&mut st.page_1_stamps);
+                        for stamps in st.page_stamp_overrides.values_mut() {
+                            remap(stamps);
+                        }
+                        true
                     });
                     if !removed {
                         return;
                     }
-                    let remap = |stamps: &mut [StampPlacement]| {
-                        for sp in stamps.iter_mut() {
-                            if sp.png_index == target_idx {
-                                sp.png_index = 0;
-                            } else if sp.png_index > target_idx {
-                                sp.png_index -= 1;
-                            }
-                        }
-                    };
-                    PAGE_1_STAMPS.with(|c| remap(&mut c.borrow_mut()));
-                    PAGE_STAMP_OVERRIDES.with(|c| {
-                        for stamps in c.borrow_mut().values_mut() {
-                            remap(stamps);
-                        }
-                    });
                     let cur_sel = app.get_selected_png_index().max(0) as usize;
                     let new_sel = if cur_sel == target_idx {
                         0
@@ -504,7 +464,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(app) = app_weak.upgrade() {
                 if app.get_selected_key_index() == 0 {
                     let name = app.get_signer_name().to_string();
-                    MANUAL_SIGNER_NAME.with(|c| *c.borrow_mut() = name);
+                    STATE.with(|s| s.borrow_mut().manual_signer_name = name);
                     update_stamp_preview(&app);
                 }
             }
@@ -516,21 +476,7 @@ fn main() -> anyhow::Result<()> {
         let app_weak = app.as_weak();
         app.on_input_pdf_edited(move || {
             if let Some(app) = app_weak.upgrade() {
-                app.set_sign_status_error(false);
-                app.set_sign_action_succeeded(false);
-                let trimmed = app.get_input_pdf_path().trim().to_string();
-                if !trimmed.is_empty() {
-                    let out = default_output_path(Path::new(&trimmed), app.get_selected_key_index() > 0);
-                    app.set_output_pdf_path(out.to_string_lossy().as_ref().into());
-                    update_output_pdf_crypto_info(&app);
-                }
-                app.set_preview_page_index(0);
-                app.set_selected_stamp_index(0);
-                PAGE_1_STAMPS.with(|c| c.borrow_mut().clear());
-                PAGE_STAMP_OVERRIDES.with(|c| c.borrow_mut().clear());
-                apply_effective_page_placement_to_ui(&app, 0);
-                sync_visual_placement(&app);
-                update_input_pdf_crypto_info(&app);
+                apply_input_pdf_change(&app, false);
             }
         });
     }
@@ -621,7 +567,7 @@ fn main() -> anyhow::Result<()> {
                 let (mut stamps, _) = effective_stamps_for_page(cur_page);
 
                 if stamps.is_empty() {
-                    ACTIVE_DRAG_ACTION.with(|c| *c.borrow_mut() = ActiveDragAction::None);
+                    STATE.with(|s| s.borrow_mut().active_drag_action = ActiveDragAction::None);
                     return;
                 }
 
@@ -652,7 +598,7 @@ fn main() -> anyhow::Result<()> {
                         && mouse_y_px <= box_y_px + 16.0
                     {
                         app.set_is_resizing_stamp(false);
-                        ACTIVE_DRAG_ACTION.with(|c| *c.borrow_mut() = ActiveDragAction::None);
+                        STATE.with(|s| s.borrow_mut().active_drag_action = ActiveDragAction::None);
                         stamps.remove(idx);
                         let new_sel = idx.min(stamps.len().saturating_sub(1));
                         app.set_selected_stamp_index(new_sel as i32);
@@ -671,8 +617,8 @@ fn main() -> anyhow::Result<()> {
                     // Only hit-test visible bottom-right resize handle when clicking an already-selected stamp
                     if was_selected && mouse_x_px >= box_x_px + box_w_px - 14.0 && mouse_y_px >= box_y_px + box_h_px - 14.0 {
                         app.set_is_resizing_stamp(true);
-                        ACTIVE_DRAG_ACTION.with(|c| {
-                            *c.borrow_mut() = ActiveDragAction::Resize {
+                        STATE.with(|s| {
+                            s.borrow_mut().active_drag_action = ActiveDragAction::Resize {
                                 idx,
                                 start_x_pt: x_pt,
                                 start_y_pt: y_pt,
@@ -682,8 +628,8 @@ fn main() -> anyhow::Result<()> {
                         });
                     } else {
                         app.set_is_resizing_stamp(false);
-                        ACTIVE_DRAG_ACTION.with(|c| {
-                            *c.borrow_mut() = ActiveDragAction::Move {
+                        STATE.with(|s| {
+                            s.borrow_mut().active_drag_action = ActiveDragAction::Move {
                                 idx,
                                 start_x_pt: x_pt,
                                 start_y_pt: y_pt,
@@ -703,8 +649,8 @@ fn main() -> anyhow::Result<()> {
                     sp.preset = StampPreset::Custom;
                     sp.custom_x_pt = new_x;
                     sp.custom_y_pt = new_y;
-                    ACTIVE_DRAG_ACTION.with(|c| {
-                        *c.borrow_mut() = ActiveDragAction::Move {
+                    STATE.with(|s| {
+                        s.borrow_mut().active_drag_action = ActiveDragAction::Move {
                             idx: sel,
                             start_x_pt: new_x,
                             start_y_pt: new_y,
@@ -722,7 +668,7 @@ fn main() -> anyhow::Result<()> {
         let app_weak = app.as_weak();
         app.on_page_pointer_moved(move |dx_pt, dy_pt, is_shift| {
             if let Some(app) = app_weak.upgrade() {
-                let action = ACTIVE_DRAG_ACTION.with(|c| *c.borrow());
+                let action = STATE.with(|s| s.borrow().active_drag_action);
                 let page_w = app.get_page_width_pt().max(100.0);
                 let page_h = app.get_page_height_pt().max(100.0);
 
@@ -784,7 +730,7 @@ fn main() -> anyhow::Result<()> {
     // Pointer up on page TouchArea: clear active drag state cleanly
     {
         app.on_page_pointer_up(move || {
-            ACTIVE_DRAG_ACTION.with(|c| *c.borrow_mut() = ActiveDragAction::None);
+            STATE.with(|s| s.borrow_mut().active_drag_action = ActiveDragAction::None);
         });
     }
 
@@ -795,11 +741,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(app) = app_weak.upgrade() {
                 let cur = app.get_preview_page_index();
                 if cur > 0 {
-                    let target = (cur - 1) as usize;
-                    app.set_preview_page_index(target as i32);
-                    app.set_selected_stamp_index(0);
-                    apply_effective_page_placement_to_ui(&app, target);
-                    sync_visual_placement(&app);
+                    navigate_to_preview_page(&app, (cur - 1) as usize);
                 }
             }
         });
@@ -809,13 +751,8 @@ fn main() -> anyhow::Result<()> {
         app.on_next_preview_page(move || {
             if let Some(app) = app_weak.upgrade() {
                 let cur = app.get_preview_page_index();
-                let count = app.get_preview_page_count();
-                if cur + 1 < count {
-                    let target = (cur + 1) as usize;
-                    app.set_preview_page_index(target as i32);
-                    app.set_selected_stamp_index(0);
-                    apply_effective_page_placement_to_ui(&app, target);
-                    sync_visual_placement(&app);
+                if cur + 1 < app.get_preview_page_count() {
+                    navigate_to_preview_page(&app, (cur + 1) as usize);
                 }
             }
         });
@@ -826,19 +763,16 @@ fn main() -> anyhow::Result<()> {
             if let Some(app) = app_weak.upgrade() {
                 let cur = app.get_preview_page_index().max(0) as usize;
                 if cur > 0 {
-                    if sync_enabled {
-                        PAGE_STAMP_OVERRIDES.with(|c| {
-                            c.borrow_mut().remove(&cur);
-                        });
-                    } else {
-                        let base_stamps = PAGE_1_STAMPS.with(|c| c.borrow().clone());
-                        PAGE_STAMP_OVERRIDES.with(|c| {
-                            c.borrow_mut().insert(cur, base_stamps);
-                        });
-                    }
-                    app.set_selected_stamp_index(0);
-                    apply_effective_page_placement_to_ui(&app, cur);
-                    sync_visual_placement(&app);
+                    STATE.with(|s| {
+                        let mut st = s.borrow_mut();
+                        if sync_enabled {
+                            st.page_stamp_overrides.remove(&cur);
+                        } else {
+                            let base_stamps = st.page_1_stamps.clone();
+                            st.page_stamp_overrides.insert(cur, base_stamps);
+                        }
+                    });
+                    navigate_to_preview_page(&app, cur);
                 }
             }
         });
@@ -922,20 +856,16 @@ fn main() -> anyhow::Result<()> {
                         let priv_str = priv_path.to_string_lossy().to_string();
                         let sel_idx = (upsert_saved_key(priv_str, passphrase) + 1) as i32;
                         sync_key_labels_to_ui(&app, sel_idx);
-                        maybe_sync_default_output_path(&app);
-                        reload_active_key(&app);
-                        if !comment.trim().is_empty() {
-                            app.set_signer_name(comment.trim().into());
-                        }
-                        update_stamp_preview_sync(&app);
-                        update_output_pdf_crypto_info(&app);
                         app.set_keygen_passphrase("".into());
                         app.set_keygen_status_error(false);
                         app.set_keygen_status_text(format!("Generated {} ({}) keypair and added to key list!", meta.format, meta.algorithm).into());
                         app.set_show_key_popup(false);
-                        app.set_sign_status_error(false);
+                        refresh_after_key_change(&app);
+                        if !comment.trim().is_empty() {
+                            app.set_signer_name(comment.trim().into());
+                            update_stamp_preview_sync(&app);
+                        }
                         app.set_sign_status_text(format!("Generated and loaded {} ({}) keypair: {}", meta.format, meta.algorithm, priv_path.display()).into());
-                        AppSettings::capture_from_ui(&app).save();
                     }
                     Err(err) => {
                         app.set_keygen_status_error(true);
@@ -951,9 +881,50 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn apply_input_pdf_change(app: &AppWindow, save_settings: bool) {
+    app.set_sign_status_error(false);
+    app.set_sign_action_succeeded(false);
+    let trimmed = app.get_input_pdf_path().trim().to_string();
+    if !trimmed.is_empty() {
+        let out = default_output_path(Path::new(&trimmed), app.get_selected_key_index() > 0);
+        app.set_output_pdf_path(out.to_string_lossy().as_ref().into());
+        update_output_pdf_crypto_info(app);
+    }
+    app.set_preview_page_index(0);
+    app.set_selected_stamp_index(0);
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.page_1_stamps.clear();
+        st.page_stamp_overrides.clear();
+    });
+    apply_effective_page_placement_to_ui(app, 0);
+    sync_visual_placement(app);
+    update_input_pdf_crypto_info(app);
+    if save_settings {
+        AppSettings::capture_from_ui(app).save();
+    }
+}
+
+fn refresh_after_key_change(app: &AppWindow) {
+    app.set_sign_status_error(false);
+    app.set_sign_action_succeeded(false);
+    maybe_sync_default_output_path(app);
+    reload_active_key(app);
+    update_stamp_preview_sync(app);
+    update_output_pdf_crypto_info(app);
+    AppSettings::capture_from_ui(app).save();
+}
+
+fn navigate_to_preview_page(app: &AppWindow, target: usize) {
+    app.set_preview_page_index(target as i32);
+    app.set_selected_stamp_index(0);
+    apply_effective_page_placement_to_ui(app, target);
+    sync_visual_placement(app);
+}
+
 fn upsert_saved_key(path: String, passphrase: String) -> usize {
-    SAVED_KEY_ENTRIES.with(|c| {
-        let mut list = c.borrow_mut();
+    STATE.with(|s| {
+        let list = &mut s.borrow_mut().saved_key_entries;
         if let Some(pos) = list.iter().position(|e| e.path == path) {
             list[pos].passphrase = passphrase;
             pos
@@ -978,16 +949,16 @@ fn active_key_entry(app: &AppWindow) -> Option<SavedKeyEntry> {
     if idx <= 0 {
         return None;
     }
-    SAVED_KEY_ENTRIES.with(|c| c.borrow().get((idx - 1) as usize).cloned())
+    STATE.with(|s| s.borrow().saved_key_entries.get((idx - 1) as usize).cloned())
 }
 
 fn sync_key_labels_to_ui(app: &AppWindow, target_index: i32) {
-    SAVED_KEY_ENTRIES.with(|c| {
-        let list = c.borrow();
+    STATE.with(|s| {
+        let list = &s.borrow().saved_key_entries;
         let mut labels: Vec<slint::SharedString> = Vec::with_capacity(list.len() + 1);
         labels.push("None (Visual Stamp only)".into());
         for (i, e) in list.iter().enumerate() {
-            let name = Path::new(&e.path).file_name().and_then(|s| s.to_str()).unwrap_or(e.path.as_str());
+            let name = key_display_name(&e.path);
             labels.push(format!("{}. {}", i + 1, name).into());
         }
         let sel = (target_index.max(0) as usize).min(labels.len() - 1);
@@ -996,48 +967,39 @@ fn sync_key_labels_to_ui(app: &AppWindow, target_index: i32) {
     });
 }
 
+fn clear_key_ui(app: &AppWindow, format_label: &str, needs_pw: bool) {
+    STATE.with(|s| s.borrow_mut().active_key_meta = None);
+    app.set_key_is_valid(false);
+    app.set_key_needs_passphrase(needs_pw);
+    app.set_detected_key_format(format_label.into());
+    app.set_detected_key_algo("-".into());
+    app.set_detected_key_fp("-".into());
+    app.set_signer_name("".into());
+}
+
 fn reload_active_key(app: &AppWindow) {
     if app.get_selected_key_index() <= 0 {
-        app.set_key_is_valid(false);
-        app.set_key_needs_passphrase(false);
-        app.set_detected_key_format("None".into());
-        app.set_detected_key_algo("-".into());
-        app.set_detected_key_fp("-".into());
-        let manual = MANUAL_SIGNER_NAME.with(|c| c.borrow().clone());
+        clear_key_ui(app, "None", false);
+        let manual = STATE.with(|s| s.borrow().manual_signer_name.clone());
         app.set_signer_name(manual.into());
         app.set_sign_status_error(false);
         return;
     }
 
     let Some(entry) = active_key_entry(app) else {
-        app.set_key_is_valid(false);
-        app.set_key_needs_passphrase(false);
-        app.set_detected_key_format("Not loaded".into());
-        app.set_detected_key_algo("-".into());
-        app.set_detected_key_fp("-".into());
-        app.set_signer_name("".into());
+        clear_key_ui(app, "Not loaded", false);
         return;
     };
 
     let trimmed = entry.path.trim();
     if trimmed.is_empty() {
-        app.set_key_is_valid(false);
-        app.set_key_needs_passphrase(false);
-        app.set_detected_key_format("Not loaded".into());
-        app.set_detected_key_algo("-".into());
-        app.set_detected_key_fp("-".into());
-        app.set_signer_name("".into());
+        clear_key_ui(app, "Not loaded", false);
         return;
     }
 
     let path = Path::new(trimmed);
     if !path.exists() {
-        app.set_key_is_valid(false);
-        app.set_key_needs_passphrase(false);
-        app.set_detected_key_format("File not found".into());
-        app.set_detected_key_algo("-".into());
-        app.set_detected_key_fp("-".into());
-        app.set_signer_name("".into());
+        clear_key_ui(app, "File not found", false);
         app.set_sign_status_error(true);
         app.set_sign_status_text(format!("Key file not found: {}", path.display()).into());
         return;
@@ -1045,129 +1007,100 @@ fn reload_active_key(app: &AppWindow) {
 
     match load_private_key_from_path(path, &entry.passphrase) {
         Ok(bundle) => {
+            let meta = bundle.metadata;
             app.set_key_is_valid(true);
             app.set_key_needs_passphrase(false);
-            app.set_detected_key_format(bundle.metadata.format.into());
-            app.set_detected_key_algo(bundle.metadata.algorithm.into());
-            app.set_detected_key_fp(bundle.metadata.fingerprint.into());
-            app.set_signer_name(bundle.metadata.signer_identity.into());
+            app.set_detected_key_format(meta.format.as_str().into());
+            app.set_detected_key_algo(meta.algorithm.as_str().into());
+            app.set_detected_key_fp(meta.fingerprint.as_str().into());
+            app.set_signer_name(meta.signer_identity.as_str().into());
             app.set_sign_status_error(false);
             app.set_sign_status_text("Private key loaded successfully.".into());
+            STATE.with(|s| s.borrow_mut().active_key_meta = Some(meta));
         }
         Err(err) => {
             let err_str = format!("{:#}", err);
             let lower = err_str.to_lowercase();
             let needs_pw = lower.contains("passphrase") || lower.contains("encrypted") || lower.contains("decrypt") || lower.contains("unlock");
-            app.set_key_is_valid(false);
-            app.set_key_needs_passphrase(needs_pw);
-            app.set_detected_key_format(if needs_pw { "Locked" } else { "Load Error" }.into());
-            app.set_detected_key_algo("-".into());
-            app.set_detected_key_fp("-".into());
-            app.set_signer_name("".into());
+            clear_key_ui(app, if needs_pw { "Locked" } else { "Load Error" }, needs_pw);
             app.set_sign_status_error(true);
             app.set_sign_status_text(err_str.into());
         }
     }
 }
 
-fn load_handwritten_png_cached(path_str: &str) -> Option<RgbaImage> {
+fn load_handwritten_png_cached_res(path_str: &str) -> anyhow::Result<RgbaImage> {
     let trimmed = path_str.trim();
     if trimmed.is_empty() {
-        return None;
+        anyhow::bail!("Empty signature PNG path");
     }
     let path = Path::new(trimmed);
     let (len, mtime) = file_cache_stamp(path);
     let key: PngCacheKey = (trimmed.to_string(), len, mtime);
     if let Ok(cache) = HANDWRITTEN_PNG_CACHE.lock() {
         if let Some(img) = cache.get(&key) {
-            return Some(img.clone());
+            return Ok(img.clone());
         }
     }
-    let img = load_handwritten_png(path).ok()?;
+    let img = load_handwritten_png(path)?;
     if let Ok(mut cache) = HANDWRITTEN_PNG_CACHE.lock() {
         if cache.len() >= MAX_CACHED_PNGS {
             cache.clear();
         }
         cache.insert(key, img.clone());
     }
-    Some(img)
+    Ok(img)
 }
 
 fn build_preview_inputs(app: &AppWindow) -> (Vec<String>, StampData) {
-    let png_paths: Vec<String> = SIGNATURE_PNG_PATHS.with(|c| c.borrow().clone());
-    let has_signing_key = app.get_selected_key_index() > 0 && app.get_key_is_valid();
+    let (png_paths, active_meta) = STATE.with(|s| {
+        let st = s.borrow();
+        (st.signature_png_paths.clone(), st.active_key_meta.clone())
+    });
 
     let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S %:z").to_string();
     let bg_opacity_percent = app.get_stamp_bg_opacity().round().clamp(0.0, 100.0) as u8;
 
-    let (signer_name, key_name, algorithm, fingerprint) = if has_signing_key {
-        let signer = {
-            let s = app.get_signer_name().to_string();
-            if s.trim().is_empty() {
-                "Signer Name (Preview)".to_string()
-            } else {
-                s
-            }
+    let stamp_data = if let Some(meta) = active_meta {
+        let ui_signer = app.get_signer_name().to_string();
+        let signer_name = if ui_signer.trim().is_empty() {
+            meta.signer_identity
+        } else {
+            ui_signer
         };
         let key_name = active_key_entry(app).map(|e| key_display_name(&e.path)).unwrap_or_default();
-        let algo = {
-            let a = app.get_detected_key_algo().to_string();
-            if a == "-" || a.trim().is_empty() {
-                "Ed25519".to_string()
-            } else {
-                a
-            }
-        };
-        let fp = {
-            let f = app.get_detected_key_fp().to_string();
-            if f == "-" || f.trim().is_empty() {
-                "SHA256:PreviewKeyFingerprint".to_string()
-            } else {
-                f
-            }
-        };
-        (signer, key_name, algo, fp)
+        StampData {
+            signer_name,
+            timestamp,
+            key_name,
+            algorithm: meta.algorithm,
+            fingerprint: meta.fingerprint,
+            bg_opacity_percent,
+            has_signing_key: true,
+        }
     } else {
-        (app.get_signer_name().trim().to_string(), String::new(), String::new(), String::new())
-    };
-
-    let stamp_data = StampData {
-        signer_name,
-        timestamp,
-        key_name,
-        algorithm,
-        fingerprint,
-        bg_opacity_percent,
-        has_signing_key,
+        StampData {
+            signer_name: app.get_signer_name().trim().to_string(),
+            timestamp,
+            key_name: String::new(),
+            algorithm: String::new(),
+            fingerprint: String::new(),
+            bg_opacity_percent,
+            has_signing_key: false,
+        }
     };
 
     (png_paths, stamp_data)
 }
 
 fn render_preview_buffers(png_paths: &[String], stamp_data: &StampData) -> (Vec<[RgbaImage; 4]>, Vec<[RgbaImage; 4]>) {
-    let styles = [StampStyle::Full, StampStyle::LightMetadata, StampStyle::SignatureOnly, StampStyle::MetadataOnly];
+    let mut all_on_page = Vec::with_capacity(png_paths.len() + 1);
+    let mut all_checker = Vec::with_capacity(png_paths.len() + 1);
 
-    let mut all_on_page: Vec<[RgbaImage; 4]> = Vec::with_capacity(png_paths.len() + 1);
-    let mut all_checker: Vec<[RgbaImage; 4]> = Vec::with_capacity(png_paths.len() + 1);
-
-    // Index 0 is always <none> (no handwritten signature image)
-    {
-        let on_p_none = styles.map(|st| {
-            let (w_px, h_px) = st.render_dimensions_px();
-            render_signature_stamp_styled(None, stamp_data, st, w_px, h_px)
-        });
-        let chk_p_none = on_p_none.each_ref().map(composite_over_checkerboard);
-        all_on_page.push(on_p_none);
-        all_checker.push(chk_p_none);
-    }
-
-    // Followed by any loaded PNG files at indices 1..=N
-    for p_str in png_paths {
-        let hw_opt = load_handwritten_png_cached(p_str);
-        let on_p = styles.map(|st| {
-            let (w_px, h_px) = st.render_dimensions_px();
-            render_signature_stamp_styled(hw_opt.as_ref(), stamp_data, st, w_px, h_px)
-        });
+    // Index 0 is <none>, followed by loaded PNGs at indices 1..=N
+    let hw_iter = std::iter::once(None).chain(png_paths.iter().map(|p| load_handwritten_png_cached_res(p).ok()));
+    for hw_opt in hw_iter {
+        let on_p = render_all_styles(hw_opt.as_ref(), stamp_data);
         let chk_p = on_p.each_ref().map(composite_over_checkerboard);
         all_on_page.push(on_p);
         all_checker.push(chk_p);
@@ -1189,7 +1122,7 @@ fn apply_rendered_previews_to_ui(app: &AppWindow, png_paths: &[String], on_page_
     for (i, p_str) in png_paths.iter().enumerate() {
         let png_idx = i + 1;
         if let (Some(cards), Some(on_p)) = (all_checker.get(png_idx), all_on_page.get(png_idx)) {
-            let name = Path::new(p_str).file_name().and_then(|s| s.to_str()).unwrap_or(p_str.as_str());
+            let name = key_display_name(p_str);
             sections.push(StampSectionItem {
                 png_index: png_idx as i32,
                 title: name.into(),
@@ -1212,7 +1145,7 @@ fn apply_rendered_previews_to_ui(app: &AppWindow, png_paths: &[String], on_page_
     app.set_selected_png_index(sel_png_idx as i32);
     app.set_stamp_sections(ModelRc::new(VecModel::from(sections)));
 
-    STYLE_ON_PAGE_SLINT_IMAGES.with(|c| *c.borrow_mut() = all_on_page);
+    STATE.with(|s| s.borrow_mut().style_on_page_slint_images = all_on_page);
 
     update_stamp_coords_for_page(app, app.get_page_width_pt(), app.get_page_height_pt());
 }
@@ -1270,37 +1203,23 @@ fn update_stamp_preview_sync(app: &AppWindow) {
         *guard = None;
     }
     let (png_paths, stamp_data) = build_preview_inputs(app);
-    LAST_PREVIEW_KEY.with(|c| {
-        *c.borrow_mut() = Some(PreviewKey {
-            png_paths: png_paths.clone(),
-            signer_name: stamp_data.signer_name.clone(),
-            key_name: stamp_data.key_name.clone(),
-            algorithm: stamp_data.algorithm.clone(),
-            fingerprint: stamp_data.fingerprint.clone(),
-            bg_opacity_percent: stamp_data.bg_opacity_percent,
-            has_signing_key: stamp_data.has_signing_key,
-        });
-    });
+    STATE.with(|s| s.borrow_mut().last_preview = Some((png_paths.clone(), stamp_data.clone())));
     let (on_page_rgba, checker_rgba) = render_preview_buffers(&png_paths, &stamp_data);
     apply_rendered_previews_to_ui(app, &png_paths, on_page_rgba, checker_rgba);
 }
 
 fn update_stamp_preview(app: &AppWindow) {
     let (png_paths, stamp_data) = build_preview_inputs(app);
-    let key = PreviewKey {
-        png_paths: png_paths.clone(),
-        signer_name: stamp_data.signer_name.clone(),
-        key_name: stamp_data.key_name.clone(),
-        algorithm: stamp_data.algorithm.clone(),
-        fingerprint: stamp_data.fingerprint.clone(),
-        bg_opacity_percent: stamp_data.bg_opacity_percent,
-        has_signing_key: stamp_data.has_signing_key,
-    };
-    let unchanged = LAST_PREVIEW_KEY.with(|c| c.borrow().as_ref() == Some(&key));
+    let unchanged = STATE.with(|s| {
+        s.borrow()
+            .last_preview
+            .as_ref()
+            .is_some_and(|(p, d)| p == &png_paths && d.eq_ignoring_timestamp(&stamp_data))
+    });
     if unchanged {
         return;
     }
-    LAST_PREVIEW_KEY.with(|c| *c.borrow_mut() = Some(key));
+    STATE.with(|s| s.borrow_mut().last_preview = Some((png_paths.clone(), stamp_data.clone())));
 
     ensure_stamp_preview_worker();
     let gen_id = STAMP_PREVIEW_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1330,9 +1249,10 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
         anyhow::bail!("Please specify an output PDF path.");
     }
 
-    let png_paths: Vec<String> = SIGNATURE_PNG_PATHS.with(|c| c.borrow().clone());
-    let base_stamps = PAGE_1_STAMPS.with(|c| c.borrow().clone());
-    let overrides = PAGE_STAMP_OVERRIDES.with(|c| c.borrow().clone());
+    let (png_paths, base_stamps, overrides) = STATE.with(|s| {
+        let st = s.borrow();
+        (st.signature_png_paths.clone(), st.page_1_stamps.clone(), st.page_stamp_overrides.clone())
+    });
 
     let use_key = app.get_selected_key_index() > 0;
     let key_bundle_opt = if use_key {
@@ -1351,15 +1271,11 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
         None
     };
 
-    let mut used_png_indices = HashSet::new();
-    for sp in &base_stamps {
-        used_png_indices.insert(sp.png_index);
-    }
-    for list in overrides.values() {
-        for sp in list {
-            used_png_indices.insert(sp.png_index);
-        }
-    }
+    let used_png_indices: HashSet<usize> = base_stamps
+        .iter()
+        .chain(overrides.values().flatten())
+        .map(|sp| sp.png_index)
+        .collect();
 
     let input_pdf = Path::new(input_pdf_str.trim());
     let output_pdf = Path::new(output_pdf_str.trim());
@@ -1368,13 +1284,11 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
     let bg_opacity_percent = app.get_stamp_bg_opacity().round().clamp(0.0, 100.0) as u8;
 
     let (signer_name, stamp_data) = if let Some((ref key_name, ref key_bundle)) = key_bundle_opt {
-        let signer_name = {
-            let ui_signer = app.get_signer_name().to_string();
-            if ui_signer.trim().is_empty() {
-                key_bundle.metadata.signer_identity.clone()
-            } else {
-                ui_signer.trim().to_string()
-            }
+        let ui_signer = app.get_signer_name().to_string();
+        let signer_name = if ui_signer.trim().is_empty() {
+            key_bundle.metadata.signer_identity.clone()
+        } else {
+            ui_signer.trim().to_string()
         };
         let stamp_data = StampData {
             signer_name: signer_name.clone(),
@@ -1400,26 +1314,15 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
         (signer_name, stamp_data)
     };
 
-    let render_all_styles = |hw: Option<&RgbaImage>| -> [RgbaImage; 4] {
-        let styles = [StampStyle::Full, StampStyle::LightMetadata, StampStyle::SignatureOnly, StampStyle::MetadataOnly];
-        styles.map(|st| {
-            let (w_px, h_px) = st.render_dimensions_px();
-            render_signature_stamp_styled(hw, &stamp_data, st, w_px, h_px)
-        })
-    };
-
-    // High-resolution stamp images: index 0 is <none>, indices 1..=N load only PNGs actually referenced
-    let mut stamp_images_by_png_and_style: Vec<[RgbaImage; 4]> = Vec::with_capacity(png_paths.len() + 1);
-    let none_images = render_all_styles(None);
-    stamp_images_by_png_and_style.push(none_images.clone());
-
-    for (i, p_str) in png_paths.iter().enumerate() {
-        let png_idx = i + 1;
-        if used_png_indices.contains(&png_idx) {
-            let handwritten = load_handwritten_png(Path::new(p_str.trim()))?;
-            stamp_images_by_png_and_style.push(render_all_styles(Some(&handwritten)));
-        } else {
-            stamp_images_by_png_and_style.push(none_images.clone());
+    // High-resolution stamp images: index 0 (<none>) plus only PNGs actually referenced by placed stamps
+    let mut stamp_images: HashMap<usize, [RgbaImage; 4]> = HashMap::with_capacity(used_png_indices.len() + 1);
+    stamp_images.insert(0, render_all_styles(None, &stamp_data));
+    for &png_idx in &used_png_indices {
+        if png_idx > 0 {
+            if let Some(p_str) = png_paths.get(png_idx - 1) {
+                let handwritten = load_handwritten_png_cached_res(p_str)?;
+                stamp_images.insert(png_idx, render_all_styles(Some(&handwritten), &stamp_data));
+            }
         }
     }
 
@@ -1427,7 +1330,7 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
         sign_pdf_file(
             input_pdf,
             output_pdf,
-            &stamp_images_by_png_and_style,
+            &stamp_images,
             &base_stamps,
             &overrides,
             key_bundle,
@@ -1436,7 +1339,7 @@ fn execute_sign_pdf(app: &AppWindow) -> anyhow::Result<String> {
             &timestamp,
         )?
     } else {
-        stamp_pdf_file(input_pdf, output_pdf, &stamp_images_by_png_and_style, &base_stamps, &overrides)?
+        stamp_pdf_file(input_pdf, output_pdf, &stamp_images, &base_stamps, &overrides)?
     };
 
     Ok(format!("✓ {} -> Saved to {}", report.status_summary, output_pdf.display()))
@@ -1451,7 +1354,7 @@ fn sync_visual_placement(app: &AppWindow) {
         let (file_len, file_mtime) = file_cache_stamp(Path::new(trimmed));
         let cache_key: PageCacheKey = (trimmed.to_string(), file_len, file_mtime, req_page);
 
-        let already_displayed = LAST_RENDERED_PDF_PAGE.with(|cell| cell.borrow().as_ref() == Some(&cache_key));
+        let already_displayed = STATE.with(|s| s.borrow().last_rendered_pdf_page.as_ref() == Some(&cache_key));
 
         if already_displayed {
             (app.get_page_width_pt(), app.get_page_height_pt())
@@ -1467,9 +1370,7 @@ fn sync_visual_placement(app: &AppWindow) {
             if let Some(cached) = cached_opt {
                 let actual_idx = req_page.min(cached.page_count.saturating_sub(1));
                 let actual_key = (trimmed.to_string(), file_len, file_mtime, actual_idx);
-                LAST_RENDERED_PDF_PAGE.with(|cell| {
-                    *cell.borrow_mut() = Some(actual_key);
-                });
+                STATE.with(|s| s.borrow_mut().last_rendered_pdf_page = Some(actual_key));
                 app.set_is_loading_pdf_preview(false);
                 app.set_preview_page_count(cached.page_count as i32);
                 app.set_preview_page_index(actual_idx as i32);
@@ -1486,16 +1387,19 @@ fn sync_visual_placement(app: &AppWindow) {
                 std::thread::spawn(move || {
                     let render_res = render_pdf_page_preview(Path::new(&path_owned), req_page);
                     if let Some((image, width_pt, height_pt, page_count)) = render_res {
+                        let image_arc = Arc::new(image);
                         let actual_idx = req_page.min(page_count.saturating_sub(1));
                         let entry = CachedPagePreview {
-                            image: image.clone(),
+                            image: Arc::clone(&image_arc),
                             width_pt,
                             height_pt,
                             page_count,
                             last_used: 0,
                         };
                         let actual_key = (path_owned.clone(), file_len, file_mtime, actual_idx);
-                        insert_cached_page((path_owned.clone(), file_len, file_mtime, req_page), entry.clone());
+                        if actual_idx != req_page {
+                            insert_cached_page((path_owned.clone(), file_len, file_mtime, req_page), entry.clone());
+                        }
                         insert_cached_page(actual_key.clone(), entry);
 
                         let _ = slint::invoke_from_event_loop(move || {
@@ -1503,13 +1407,11 @@ fn sync_visual_placement(app: &AppWindow) {
                                 return;
                             }
                             if let Some(app) = app_weak.upgrade() {
-                                LAST_RENDERED_PDF_PAGE.with(|cell| {
-                                    *cell.borrow_mut() = Some(actual_key);
-                                });
+                                STATE.with(|s| s.borrow_mut().last_rendered_pdf_page = Some(actual_key));
                                 app.set_is_loading_pdf_preview(false);
                                 app.set_preview_page_count(page_count as i32);
                                 app.set_preview_page_index(actual_idx as i32);
-                                app.set_pdf_page_preview_image(rgba_to_slint_image(&image));
+                                app.set_pdf_page_preview_image(rgba_to_slint_image(&image_arc));
                                 app.set_has_pdf_page_preview(true);
                                 app.set_page_width_pt(width_pt);
                                 app.set_page_height_pt(height_pt);
@@ -1527,7 +1429,7 @@ fn sync_visual_placement(app: &AppWindow) {
                                     insert_cached_page(
                                         next_key,
                                         CachedPagePreview {
-                                            image: n_img,
+                                            image: Arc::new(n_img),
                                             width_pt: n_w,
                                             height_pt: n_h,
                                             page_count: n_cnt,
@@ -1543,9 +1445,7 @@ fn sync_visual_placement(app: &AppWindow) {
                                 return;
                             }
                             if let Some(app) = app_weak.upgrade() {
-                                LAST_RENDERED_PDF_PAGE.with(|cell| {
-                                    *cell.borrow_mut() = None;
-                                });
+                                STATE.with(|s| s.borrow_mut().last_rendered_pdf_page = None);
                                 app.set_is_loading_pdf_preview(false);
                                 app.set_has_pdf_page_preview(false);
                                 app.set_preview_page_count(1);
@@ -1559,9 +1459,7 @@ fn sync_visual_placement(app: &AppWindow) {
             }
         }
     } else {
-        LAST_RENDERED_PDF_PAGE.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
+        STATE.with(|s| s.borrow_mut().last_rendered_pdf_page = None);
         app.set_is_loading_pdf_preview(false);
         app.set_has_pdf_page_preview(false);
         app.set_preview_page_count(1);
@@ -1583,8 +1481,8 @@ fn update_stamp_coords_for_page(app: &AppWindow, page_w: f32, page_h: f32) {
     app.set_selected_stamp_index(sel as i32);
 
     let mut visual_items = Vec::with_capacity(stamps.len());
-    STYLE_ON_PAGE_SLINT_IMAGES.with(|img_cell| {
-        let imgs = img_cell.borrow();
+    STATE.with(|s| {
+        let imgs = &s.borrow().style_on_page_slint_images;
         let max_p = imgs.len().saturating_sub(1);
         for (idx, sp) in stamps.iter().enumerate() {
             let (x, y) = compute_stamp_xy(page_w, page_h, sp);
@@ -1609,13 +1507,15 @@ fn update_stamp_coords_for_page(app: &AppWindow, page_w: f32, page_h: f32) {
 }
 
 fn effective_stamps_for_page(page_idx: usize) -> (Vec<StampPlacement>, bool) {
-    if page_idx == 0 {
-        (PAGE_1_STAMPS.with(|c| c.borrow().clone()), false)
-    } else if let Some(ov) = PAGE_STAMP_OVERRIDES.with(|c| c.borrow().get(&page_idx).cloned()) {
-        (ov, true)
-    } else {
-        (PAGE_1_STAMPS.with(|c| c.borrow().clone()), false)
-    }
+    STATE.with(|s| {
+        let st = s.borrow();
+        if page_idx > 0 {
+            if let Some(ov) = st.page_stamp_overrides.get(&page_idx) {
+                return (ov.clone(), true);
+            }
+        }
+        (st.page_1_stamps.clone(), false)
+    })
 }
 
 fn sync_ui_selection_from_stamp(app: &AppWindow, placement: &StampPlacement) {
@@ -1654,15 +1554,16 @@ fn update_selected_stamp_on_current_page(app: &AppWindow, mutate: impl FnOnce(&m
 
 fn record_stamps_for_current_page(app: &AppWindow, stamps: Vec<StampPlacement>) {
     let cur_page = app.get_preview_page_index().max(0) as usize;
-    if cur_page == 0 {
-        PAGE_1_STAMPS.with(|c| *c.borrow_mut() = stamps);
-        app.set_current_page_has_custom_pos(false);
-    } else {
-        PAGE_STAMP_OVERRIDES.with(|c| {
-            c.borrow_mut().insert(cur_page, stamps);
-        });
-        app.set_current_page_has_custom_pos(true);
-    }
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if cur_page == 0 {
+            st.page_1_stamps = stamps;
+            app.set_current_page_has_custom_pos(false);
+        } else {
+            st.page_stamp_overrides.insert(cur_page, stamps);
+            app.set_current_page_has_custom_pos(true);
+        }
+    });
 }
 
 fn format_crypto_details(report: &pdf::PdfVerificationReport) -> String {
@@ -1674,6 +1575,20 @@ fn format_crypto_details(report: &pdf::PdfVerificationReport) -> String {
     } else {
         format!("Key: {} ({}) • Fingerprint: {}", report.key_format, report.algorithm, report.fingerprint)
     }
+}
+
+fn format_signed_report_status(report: &pdf::PdfVerificationReport) -> (String, String) {
+    let summary = if report.signature_valid {
+        let signer = if report.signer.is_empty() || report.signer == "-" {
+            "Valid signer"
+        } else {
+            report.signer.as_str()
+        };
+        format!("✓ Valid signature • {} • {} page(s)", signer, report.page_count)
+    } else {
+        format!("✗ Invalid signature: {}", report.status_summary)
+    };
+    (summary, format_crypto_details(report))
 }
 
 fn update_input_pdf_crypto_info(app: &AppWindow) {
@@ -1711,18 +1626,9 @@ fn update_input_pdf_crypto_info(app: &AppWindow) {
             app.set_input_pdf_is_valid(report.is_signed && report.signature_valid);
             app.set_input_pdf_has_error(report.is_signed && !report.signature_valid);
             if report.is_signed {
-                let signer = if report.signer.is_empty() || report.signer == "-" {
-                    "Valid signer"
-                } else {
-                    report.signer.as_str()
-                };
-                if report.signature_valid {
-                    app.set_input_pdf_crypto_summary(format!("✓ Valid signature • {} • {} page(s)", signer, report.page_count).into());
-                    app.set_input_pdf_crypto_details(format_crypto_details(&report).into());
-                } else {
-                    app.set_input_pdf_crypto_summary(format!("✗ Invalid signature: {}", report.status_summary).into());
-                    app.set_input_pdf_crypto_details(format_crypto_details(&report).into());
-                }
+                let (summary, details) = format_signed_report_status(&report);
+                app.set_input_pdf_crypto_summary(summary.into());
+                app.set_input_pdf_crypto_details(details.into());
             } else {
                 app.set_input_pdf_crypto_summary(format!("Unsigned PDF ({} page(s))", report.page_count).into());
                 app.set_input_pdf_crypto_details("".into());
@@ -1758,13 +1664,14 @@ fn update_output_pdf_crypto_info(app: &AppWindow) {
         app.set_output_pdf_key_valid(false);
         app.set_output_pdf_has_error(false);
         let in_path = app.get_input_pdf_path().to_string();
-        if in_path.trim().is_empty() {
-            app.set_output_pdf_status_summary("Select an input PDF to begin.".into());
+        let ready_msg = if in_path.trim().is_empty() {
+            "Select an input PDF to begin."
         } else if app.get_selected_key_index() > 0 {
-            app.set_output_pdf_status_summary("Ready to sign (click 'Sign & Stamp PDF').".into());
+            "Ready to sign (click 'Sign & Stamp PDF')."
         } else {
-            app.set_output_pdf_status_summary("Ready to stamp (click 'Stamp PDF').".into());
-        }
+            "Ready to stamp (click 'Stamp PDF')."
+        };
+        app.set_output_pdf_status_summary(ready_msg.into());
         app.set_output_pdf_crypto_details("".into());
         return;
     }
@@ -1777,18 +1684,9 @@ fn update_output_pdf_crypto_info(app: &AppWindow) {
             app.set_output_pdf_has_error(report.is_signed && !report.signature_valid);
 
             if report.is_signed {
-                if report.signature_valid {
-                    let signer = if report.signer.is_empty() || report.signer == "-" {
-                        "Valid signer"
-                    } else {
-                        report.signer.as_str()
-                    };
-                    app.set_output_pdf_status_summary(format!("✓ Valid signature • {} • {} page(s)", signer, report.page_count).into());
-                    app.set_output_pdf_crypto_details(format_crypto_details(&report).into());
-                } else {
-                    app.set_output_pdf_status_summary(format!("✗ Invalid signature: {}", report.status_summary).into());
-                    app.set_output_pdf_crypto_details(format_crypto_details(&report).into());
-                }
+                let (summary, details) = format_signed_report_status(&report);
+                app.set_output_pdf_status_summary(summary.into());
+                app.set_output_pdf_crypto_details(details.into());
             } else {
                 app.set_output_pdf_status_summary(format!("Output file exists (unsigned, {} page(s))", report.page_count).into());
                 app.set_output_pdf_crypto_details("".into());
@@ -1850,13 +1748,6 @@ mod tests {
         Ok(dir)
     }
 
-    fn make_test_stamp_images(loaded_png: &RgbaImage, data: &StampData) -> [RgbaImage; 4] {
-        [StampStyle::Full, StampStyle::LightMetadata, StampStyle::SignatureOnly, StampStyle::MetadataOnly].map(|st| {
-            let (w, h) = st.render_dimensions_px();
-            render_signature_stamp_styled(Some(loaded_png), data, st, w, h)
-        })
-    }
-
     #[test]
     fn test_end_to_end_sign_and_verify_all_key_types() -> anyhow::Result<()> {
         let temp_dir = make_test_dir("e2e")?;
@@ -1903,12 +1794,12 @@ mod tests {
                 bg_opacity_percent: 30,
                 has_signing_key: true,
             };
-            let stamp_imgs = make_test_stamp_images(&loaded_png, &stamp_data);
+            let stamp_imgs = HashMap::from([(0, render_all_styles(Some(&loaded_png), &stamp_data))]);
 
             let sign_report = sign_pdf_file(
                 &input_pdf,
                 &signed_pdf,
-                &[stamp_imgs],
+                &stamp_imgs,
                 &[StampPlacement::default()],
                 &HashMap::new(),
                 &bundle,
@@ -1973,12 +1864,12 @@ mod tests {
             has_signing_key: true,
         };
         let blank_png = RgbaImage::new(100, 40);
-        let stamp_imgs = make_test_stamp_images(&blank_png, &stamp_data);
+        let stamp_imgs = HashMap::from([(0, render_all_styles(Some(&blank_png), &stamp_data))]);
 
         sign_pdf_file(
             &input_pdf,
             &signed_pdf,
-            &[stamp_imgs],
+            &stamp_imgs,
             &[StampPlacement::default()],
             &HashMap::new(),
             &bundle,
@@ -2111,13 +2002,13 @@ mod tests {
             has_signing_key: true,
         };
         let blank_png = RgbaImage::new(100, 40);
-        let stamp_imgs = make_test_stamp_images(&blank_png, &stamp_data);
+        let stamp_imgs = HashMap::from([(0, render_all_styles(Some(&blank_png), &stamp_data))]);
 
         let signed_pdf = temp_dir.join("rotated_signed.pdf");
         let rep = sign_pdf_file(
             &input_pdf,
             &signed_pdf,
-            &[stamp_imgs],
+            &stamp_imgs,
             &[StampPlacement::default()],
             &HashMap::new(),
             &bundle,
@@ -2154,7 +2045,7 @@ mod tests {
                 bg_opacity_percent: 60,
                 has_signing_key: false,
             };
-            let imgs = make_test_stamp_images(&sig_img, &stamp_data);
+            let imgs = render_all_styles(Some(&sig_img), &stamp_data);
             for img in &imgs {
                 assert!(img.width() > 0 && img.height() > 0);
             }
@@ -2169,17 +2060,17 @@ mod tests {
             bg_opacity_percent: 40,
             has_signing_key: false,
         };
-        let stamp_imgs = make_test_stamp_images(&sig_img, &stamp_data);
+        let stamp_imgs = HashMap::from([(0, render_all_styles(Some(&sig_img), &stamp_data))]);
         let stamped_pdf = temp_dir.join("sample_stamped.pdf");
 
         // Stamping with 0 placed stamps and no key must return an error
-        assert!(stamp_pdf_file(&input_pdf, &stamped_pdf, std::slice::from_ref(&stamp_imgs), &[], &HashMap::new()).is_err());
+        assert!(stamp_pdf_file(&input_pdf, &stamped_pdf, &stamp_imgs, &[], &HashMap::new()).is_err());
 
         // Stamping with a placed stamp succeeds and produces an unsigned stamped PDF
         let rep = stamp_pdf_file(
             &input_pdf,
             &stamped_pdf,
-            &[stamp_imgs],
+            &stamp_imgs,
             &[StampPlacement {
                 style: StampStyle::SignatureOnly,
                 ..StampPlacement::default()
