@@ -31,7 +31,7 @@ const OID_PDF_SIGIL_NATIVE_SIG: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x83, 0x
 
 pub enum CmsSigningKey {
     P256(p256::ecdsa::SigningKey),
-    Rsa(Box<rsa::RsaPrivateKey>),
+    Rsa(Box<rsa::PrivateKey>),
 }
 
 impl CmsSigningKey {
@@ -45,7 +45,7 @@ impl CmsSigningKey {
                 Ok(doc.as_bytes().to_vec())
             }
             CmsSigningKey::Rsa(key) => {
-                let pub_key = rsa::RsaPublicKey::from(key.as_ref());
+                let pub_key = rsa::PublicKey::from(key.as_ref());
                 let doc = pub_key
                     .to_public_key_der()
                     .context("Failed to encode RSA SubjectPublicKeyInfo DER")?;
@@ -71,7 +71,7 @@ impl CmsSigningKey {
             }
             CmsSigningKey::Rsa(key) => {
                 let signing_key = RsaSigningKey::<Sha256>::new((**key).clone());
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 let sig = signing_key.sign_with_rng(&mut rng, data);
                 sig.to_bytes().to_vec()
             }
@@ -375,7 +375,7 @@ pub fn verify_pkcs7_detached_signature(
         vk.verify(&signed_attrs_der_set, &sig)
             .context("CMS ECDSA-SHA256 signature verification failed")?;
     } else if sig_oid == OID_SHA256_WITH_RSA || sig_oid == OID_RSA_ENCRYPTION {
-        let rsa_pub = rsa::RsaPublicKey::from_public_key_der(matched_cert.spki_tlv)
+        let rsa_pub = rsa::PublicKey::from_public_key_der(matched_cert.spki_tlv)
             .context("Failed to parse RSA public key from embedded X.509 certificate")?;
         let vk = RsaVerifyingKey::<Sha256>::new(rsa_pub);
         let sig = rsa::pkcs1v15::Signature::try_from(sig_bytes)

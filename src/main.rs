@@ -106,6 +106,7 @@ pub fn get_manual_signer_name() -> String {
 }
 
 slint::slint! {
+    #[edition = "1.19"]
     import { AppWindow, StampSectionItem, VisualStampItem } from "ui/app.slint";
     export { AppWindow, StampSectionItem, VisualStampItem }
 }

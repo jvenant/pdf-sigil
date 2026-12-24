@@ -1,7 +1,0 @@
-[advisories]
-ignore = [
-    # rsa 0.9.x Marvin Attack timing side-channel (no fix in 0.9.x):
-    # applies to network-exposed RSA decryption oracles; pdf-sigil only performs
-    # local offline RSA signing and verification.
-    "RUSTSEC-2023-0071",
-]

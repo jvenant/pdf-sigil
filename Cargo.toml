@@ -7,24 +7,24 @@ description = "Cryptographic and visual PDF signing and stamping desktop applica
 repository = "https://github.com/jvenant/pdf-sigil"
 
 [dependencies]
-slint = { version = "1.9", features = ["raw-window-handle-06"] }
-rfd = "0.15"
-hayro = "0.8"
-lopdf = { version = "0.34", features = ["pom_parser"] }
+slint = { version = "1.19", features = ["raw-window-handle-06"] }
+rfd = "0.18"
+hayro = "0.10"
+lopdf = "0.48"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-imageproc = { version = "0.25", default-features = false }
+imageproc = { version = "0.27", default-features = false, features = ["text"] }
 ab_glyph = "0.2"
 font-kit = "0.14"
 chrono = { version = "0.4", features = ["clock"] }
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
-base64 = "0.22"
-ssh-key = { version = "0.6", features = ["ed25519", "rsa", "p256", "encryption"] }
-ed25519-dalek = { version = "2.1", features = ["pkcs8", "pem", "rand_core"] }
-rsa = { version = "0.9", features = ["sha2", "pem"] }
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
-pgp = "0.14"
-rand = "0.8"
+base64 = "0.23"
+ssh-key = { version = "0.7", features = ["ed25519", "rsa", "p256", "encryption"] }
+ed25519-dalek = { version = "3.0", features = ["pkcs8", "pem", "rand_core"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
+pgp = "0.23"
+rand = "0.10"
 anyhow = "1.0"
 flate2 = "1.0"
 

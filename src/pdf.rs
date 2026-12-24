@@ -671,7 +671,8 @@ fn acroform_field_dicts(doc: &Document, root_id: ObjectId) -> Vec<&Dictionary> {
 }
 
 fn is_sig_dict(dict: &Dictionary) -> bool {
-    dict.type_name().ok() == Some("Sig") || (dict.has(b"ByteRange") && dict.has(b"Contents"))
+    dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Sig")
+        || (dict.has(b"ByteRange") && dict.has(b"Contents"))
 }
 
 fn find_primary_sig_dict(doc: &Document) -> Option<&Dictionary> {
@@ -1095,7 +1096,7 @@ fn find_inherited_dict_value(doc: &Document, start_id: ObjectId, key: &[u8]) -> 
 
 fn obj_to_f32(obj: &Object) -> Option<f32> {
     match obj {
-        Object::Real(v) => Some(*v),
+        Object::Real(v) => Some(*v as f32),
         Object::Integer(v) => Some(*v as f32),
         _ => None,
     }

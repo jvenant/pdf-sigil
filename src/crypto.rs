@@ -8,7 +8,10 @@ use pgp::composed::{
     SignedSecretKey,
 };
 use pgp::crypto::hash::HashAlgorithm as PgpHashAlgorithm;
-use pgp::types::{Mpi, PublicKeyTrait as _, SecretKeyTrait as _, SignatureBytes};
+use pgp::types::{
+    KeyDetails as _, Mpi, Password as PgpPassword, SignatureBytes, SigningKey as _,
+    VerifyingKey as _,
+};
 use rsa::pkcs1::{DecodeRsaPrivateKey as _, DecodeRsaPublicKey as _};
 use rsa::pkcs1v15::{SigningKey as RsaSigningKey, VerifyingKey as RsaVerifyingKey};
 use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
@@ -30,7 +33,7 @@ pub struct KeyMetadata {
 pub enum LoadedPrivateKey {
     OpenSsh(ssh_key::PrivateKey),
     PemEd25519(ed25519_dalek::SigningKey),
-    PemRsa(rsa::RsaPrivateKey),
+    PemRsa(rsa::PrivateKey),
     PemP256(p256::ecdsa::SigningKey),
     OpenPgp {
         secret_key: Box<SignedSecretKey>,
@@ -77,7 +80,7 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
             }
             let pub_key = ssh_priv.public_key();
             let fp = pub_key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
-            let comment = ssh_priv.comment().trim().to_string();
+            let comment = ssh_priv.comment().as_str_lossy().trim().to_string();
             let signer_identity = if comment.is_empty() {
                 format!("SSH Key ({})", short_fingerprint(&fp))
             } else {
@@ -152,10 +155,10 @@ pub fn load_private_key_from_bytes(raw_bytes: &[u8], passphrase: &str) -> Result
             }
 
             // Try RSA PKCS#8 or PKCS#1
-            if let Ok(rsa_priv) = rsa::RsaPrivateKey::from_pkcs8_pem(trimmed)
-                .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(trimmed))
+            if let Ok(rsa_priv) = rsa::PrivateKey::from_pkcs8_pem(trimmed)
+                .or_else(|_| rsa::PrivateKey::from_pkcs1_pem(trimmed))
             {
-                let rsa_pub = rsa::RsaPublicKey::from(&rsa_priv);
+                let rsa_pub = rsa::PublicKey::from(&rsa_priv);
                 let pub_pem = rsa_pub
                     .to_public_key_pem(LineEnding::LF)
                     .context("Failed to encode RSA public key PEM")?;
@@ -209,7 +212,7 @@ impl LoadedKeyBundle {
             }
             LoadedPrivateKey::PemRsa(rsa_priv) => {
                 let signing_key = RsaSigningKey::<Sha256>::new(rsa_priv.clone());
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 let sig = signing_key.sign_with_rng(&mut rng, digest);
                 Ok(hex::encode(sig.to_bytes()))
             }
@@ -217,9 +220,9 @@ impl LoadedKeyBundle {
                 secret_key,
                 passphrase,
             } => {
-                let pw = passphrase.clone();
+                let pw = PgpPassword::from(passphrase.as_str());
                 let sig = secret_key
-                    .create_signature(move || pw.clone(), PgpHashAlgorithm::SHA2_256, digest)
+                    .sign(&pw, PgpHashAlgorithm::Sha256, digest)
                     .context("Failed to sign with OpenPGP secret key (check passphrase)")?;
                 Ok(encode_pgp_signature_bytes(&sig))
             }
@@ -268,7 +271,7 @@ fn encode_pgp_signature_bytes(sig: &SignatureBytes) -> String {
     match sig {
         SignatureBytes::Native(bytes) => format!("N:{}", hex::encode(bytes)),
         SignatureBytes::Mpis(mpis) => {
-            let parts: Vec<String> = mpis.iter().map(|m| hex::encode(m.as_bytes())).collect();
+            let parts: Vec<String> = mpis.iter().map(|m| hex::encode(m.as_ref())).collect();
             format!("M:{}", parts.join(":"))
         }
     }
@@ -278,7 +281,7 @@ fn decode_pgp_signature_bytes(encoded: &str) -> Result<SignatureBytes> {
     let s = encoded.trim();
     if let Some(rest) = s.strip_prefix("N:") {
         let bytes = hex::decode(rest).context("Invalid hex in native OpenPGP signature")?;
-        Ok(SignatureBytes::Native(bytes))
+        Ok(SignatureBytes::Native(bytes.into()))
     } else if let Some(rest) = s.strip_prefix("M:") {
         let mut mpis = Vec::new();
         for part in rest.split(':').filter(|p| !p.is_empty()) {
@@ -340,8 +343,8 @@ pub fn verify_digest_signature(
             Ok(())
         }
         "PEM-RSA" => {
-            let rsa_pub = rsa::RsaPublicKey::from_public_key_pem(public_key_encoded)
-                .or_else(|_| rsa::RsaPublicKey::from_pkcs1_pem(public_key_encoded))
+            let rsa_pub = rsa::PublicKey::from_public_key_pem(public_key_encoded)
+                .or_else(|_| rsa::PublicKey::from_pkcs1_pem(public_key_encoded))
                 .context("Failed to parse embedded RSA public key PEM")?;
             let verifying_key = RsaVerifyingKey::<Sha256>::new(rsa_pub);
             let sig_bytes =
@@ -362,7 +365,7 @@ pub fn verify_digest_signature(
             let sig_bytes = decode_pgp_signature_bytes(signature_encoded)
                 .context("Failed to decode OpenPGP signature bytes")?;
             pub_key
-                .verify_signature(PgpHashAlgorithm::SHA2_256, digest, &sig_bytes)
+                .verify(PgpHashAlgorithm::Sha256, digest, &sig_bytes)
                 .context("OpenPGP signature verification failed")?;
             Ok(())
         }
@@ -372,10 +375,10 @@ pub fn verify_digest_signature(
 
 fn build_openpgp_bundle(secret_key: SignedSecretKey, passphrase: &str) -> Result<LoadedKeyBundle> {
     // Validate that the passphrase can unlock the OpenPGP secret key immediately on load
-    let pw_check = passphrase.to_string();
+    let pw_check = PgpPassword::from(passphrase);
     let probe_digest = Sha256::digest(b"pdf-sigil-openpgp-unlock-check");
     secret_key
-        .create_signature(move || pw_check.clone(), PgpHashAlgorithm::SHA2_256, &probe_digest)
+        .sign(&pw_check, PgpHashAlgorithm::Sha256, &probe_digest)
         .context("Failed to unlock OpenPGP secret key (missing or wrong passphrase?)")?;
 
     let fp_hex = hex::encode_upper(secret_key.fingerprint().as_bytes());
@@ -389,7 +392,7 @@ fn build_openpgp_bundle(secret_key: SignedSecretKey, passphrase: &str) -> Result
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("PGP Key ({})", short_fingerprint(&fingerprint)));
 
-    let signed_pub: SignedPublicKey = secret_key.clone().into();
+    let signed_pub: SignedPublicKey = secret_key.to_public_key();
     let pub_bytes = pgp::ser::Serialize::to_bytes(&signed_pub)
         .context("Failed to serialize OpenPGP public key")?;
     let pub_b64 = BASE64.encode(pub_bytes);
@@ -416,7 +419,7 @@ pub fn generate_keypair(
     private_out: &Path,
     public_out: &Path,
 ) -> Result<KeyMetadata> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let comment = if signer_comment.trim().is_empty() {
         "PDF Signer"
     } else {
@@ -465,9 +468,9 @@ pub fn generate_keypair(
             if !passphrase.is_empty() {
                 bail!("Passphrase encryption is only supported for OpenSSH and OpenPGP keys. Leave passphrase empty for PEM RSA-2048 or choose OpenSSH/OpenPGP.");
             }
-            let rsa_priv = rsa::RsaPrivateKey::new(&mut rng, 2048)
+            let rsa_priv = rsa::PrivateKey::new(&mut rng, 2048)
                 .context("Failed to generate RSA-2048 keypair")?;
-            let rsa_pub = rsa::RsaPublicKey::from(&rsa_priv);
+            let rsa_pub = rsa::PublicKey::from(&rsa_priv);
             let priv_pem = rsa_priv
                 .to_pkcs8_pem(LineEnding::LF)
                 .context("Failed to encode RSA PKCS#8 PEM")?;
@@ -479,7 +482,7 @@ pub fn generate_keypair(
         KeyGenKind::OpenPgpEd25519 => {
             let mut key_params = SecretKeyParamsBuilder::default();
             key_params
-                .key_type(PgpKeyType::EdDSALegacy)
+                .key_type(PgpKeyType::Ed25519Legacy)
                 .can_sign(true)
                 .can_certify(true)
                 .primary_user_id(comment.to_string());
@@ -489,14 +492,10 @@ pub fn generate_keypair(
             let secret_key_params = key_params
                 .build()
                 .map_err(|e| anyhow!("Failed to build OpenPGP key params: {}", e))?;
-            let secret_key = secret_key_params
+            let signed_secret = secret_key_params
                 .generate(&mut rng)
                 .context("Failed to generate OpenPGP key")?;
-            let passwd_fn = || passphrase.to_string();
-            let signed_secret = secret_key
-                .sign(&mut rng, passwd_fn)
-                .context("Failed to self-sign OpenPGP secret key")?;
-            let signed_public: SignedPublicKey = signed_secret.clone().into();
+            let signed_public = signed_secret.to_public_key();
 
             let priv_armored = signed_secret
                 .to_armored_string(None.into())
