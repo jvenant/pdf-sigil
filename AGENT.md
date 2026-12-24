@@ -16,13 +16,16 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## Architecture & Module Map
 
-- **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `StampSectionItem`, and `VisualStampItem`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
+- **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `SectionBox`, `BulletRow`, `FieldHint`, `StampSectionItem`, and `VisualStampItem`, with the window icon bound to `assets/icon.png`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
 - **`src/main.rs`**: Application entry point, Slint callbacks, page/stamp state, LRU PDF page preview cache (`PDF_PAGE_CACHE`, max 24 pages keyed by `(path, file_len, mtime, page_idx)`), coalescing background stamp preview worker (`STAMP_PREVIEW_QUEUE` + `HANDWRITTEN_PNG_CACHE`), and integration/security tests.
 - **`src/pdf.rs`**: PDF manipulation (`lopdf`), preview rendering (`hayro`), visual stamping (`stamp_pdf_file`), signing (`sign_pdf_file`), and verification (`verify_pdf_file`).
 - **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SIGIL_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
 - **`src/crypto.rs`**: Private key loading, signing, verification, and generation for OpenSSH, PEM/PKCS#8 (Ed25519, RSA, ECDSA P-256), and OpenPGP. Derives a deterministic P-256 CMS key for non-RSA/non-P256 keys.
 - **`src/stamp.rs`**: Software RGBA stamp rasterizer (`ab_glyph`, system font cached once in `OnceLock<Option<FontVec>>` via `font-kit`) with 4 styles (`Full`, `LightMetadata`, `SignatureOnly`, `MetadataOnly`) rendered at natural aspect ratios (`render_dimensions_px()`), plus checkerboard preview compositing.
 - **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sigil/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sigil\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
+- **`build.rs` & `assets/`**: Embeds `assets/icon.ico` into Windows `.exe` builds via `winresource`; holds `assets/icon.svg`, `assets/icon.png` (Slint window icon & macOS `.icns` source), and `assets/pdf-sigil.desktop`.
+- **`.github/workflows/`**: Cross-platform CI (`ci.yml`: `clippy --all-targets -- -D warnings` + `cargo test` on Linux/Windows/macOS, with `poppler-utils` on Linux) and SemVer binary releases (`release.yml`: Linux `x86_64` tarball, Windows `x86_64` `.zip`, macOS `aarch64`/`x86_64` `.app` bundles, and `SHA256SUMS.txt`).
+- **Docs & Policy**: `README.md` (with `docs/screenshots/`), `LICENSE` (MIT), and `SECURITY.md` (private vulnerability reporting via GitHub Security Advisories and trust-model disclosures).
 
 ---
 
@@ -45,6 +48,15 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ---
 
+## Release & Packaging Invariants
+
+- **Linux glibc Compatibility**: Keep the Linux release job in `.github/workflows/release.yml` pinned to `ubuntu-22.04` (rather than `ubuntu-latest`) so published binaries run on older distros, bundling `assets/pdf-sigil.desktop` and `assets/icon.svg`.
+- **Lockfile & Release Builds**: Keep `cargo update --workspace` *without* `--offline` in `release.yml`'s `prepare` job (fresh runners lack a crates.io index cache), and keep `cargo build --release --locked` for reproducible release artifacts.
+- **macOS & Windows Packaging**: Package macOS releases as `pdf-sigil.app` bundles with `.icns` generated from `assets/icon.png` (`sips` + `iconutil`), and keep `assets/icon.ico` synced with `assets/icon.svg`/`assets/icon.png` for Windows `build.rs` embedding.
+- **Public Repo & Trust Docs**: Keep `README.md` and `SECURITY.md` accurate regarding the self-signed X.509 trust model (tamper-evidence, not AATL/eIDAS CA-backed), unsigned release binaries (macOS Gatekeeper / Windows SmartScreen), and never commit personal PDFs, private keys, or user-specific paths.
+
+---
+
 ## UI & Slint Conventions
 
 - **Optional Signing Key Flow**: The left column orders **Input** (Input PDF) first, then **Encryption key** (dropdown with `"None (Stamp only)"` at index `0` and saved keys at `1..=N`, plus `+ Add...`, conditional `Unlock`, and `Remove`), then **Stamps**. Key path, Browse, and passphrase fields exist **only** inside the Key Manager popup; unlocked passphrases are cached in RAM only (`SAVED_KEY_ENTRIES`) and never saved to `settings.conf`. Input PDF, Stamp Styles, PDF Page Preview, and Output PDF path controls are always enabled regardless of key selection. When `"None (Stamp only)"` is selected, an optional editable `Signer` name input is shown, stamps omit cryptographic claims (`"SIGNED"` without key/fingerprint lines), and the primary action button runs `stamp_pdf_file` (`Stamp PDF`). When a saved key (`selected-key-index > 0`) is selected but locked or invalid, only the primary `Sign & Stamp PDF` button is disabled so users cannot accidentally emit an unsigned PDF when expecting a signed one.
@@ -55,7 +67,7 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 - **PNG Section Remapping**: When removing a signature PNG section (`on_remove_png_at`), remap `png_index` across both `PAGE_1_STAMPS` and `PAGE_STAMP_OVERRIDES`. During `execute_sign_pdf`, only load PNG files actually referenced by placed stamps.
 - **Slint Layout Gotchas**:
   - Avoid layout binding loops (e.g., use `min-width` + `preferred-width` on `left_col`, never bind `left_col.width` to `split_row.width`).
-  - Fluent/Cosmic `LineEdit` and `ComboBox` default to `min-width: 160px`, and `GroupBox.title` does not elide — explicitly set smaller `min-width` values and concise titles so the left pane resizes cleanly down to `420px`.
+  - Fluent/Cosmic `LineEdit` and `ComboBox` default to `min-width: 160px`, and `GroupBox` lacks a visible border and does not elide titles — use the reusable `SectionBox` component (eliding title + `1px` `Palette.border`) and explicitly set smaller `min-width` values so the left pane resizes cleanly down to `420px`.
   - Gate elements using `animation-tick()` behind conditional `if ...` rather than `visible:` to avoid continuous idle repaints.
 
 ---
