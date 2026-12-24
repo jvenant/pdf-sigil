@@ -216,7 +216,7 @@ fn test_stamp_only_without_key() -> anyhow::Result<()> {
     assert!(!rep.signature_valid);
     assert_eq!(rep.page_count, 3);
 
-    // Verify the output PDF is valid, has 3 pages, has no /Sig or /PdfSigilMeta, and has embedded stamp XObjects
+    // Verify the output PDF is valid, has 3 pages, has no /Sig or /PdfSlapStampMeta, and has embedded stamp XObjects
     let verify_rep = verify_pdf_file(&stamped_pdf)?;
     assert!(!verify_rep.is_encrypted);
     assert!(!verify_rep.is_signed);
@@ -226,7 +226,7 @@ fn test_stamp_only_without_key() -> anyhow::Result<()> {
     let doc = Document::load(&stamped_pdf)?;
     let root_id = doc.trailer.get(b"Root")?.as_reference()?;
     let root_dict = doc.get_object(root_id)?.as_dict()?;
-    assert!(!root_dict.has(b"PdfSigilMeta"));
+    assert!(!root_dict.has(b"PdfSlapStampMeta"));
     assert!(!root_dict.has(b"AcroForm"));
 
     let first_page_id = *doc.get_pages().values().next().unwrap();

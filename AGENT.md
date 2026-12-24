@@ -1,6 +1,6 @@
-# AGENT.md — `pdf-sigil`
+# AGENT.md — `pdf-slapstamp`
 
-Guide for AI agents working on `pdf-sigil`, a Rust + Slint desktop application for cryptographically signing and visually stamping PDF documents.
+Guide for AI agents working on `pdf-slapstamp`, a Rust + Slint desktop application for cryptographically signing and visually stamping PDF documents.
 
 ---
 
@@ -16,15 +16,15 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## Architecture & Module Map
 
-- **`ui/app.slint`**: Slint UI (`slint 1.18`, `winit` backend). Defines `AppWindow`, `SectionBox`, `BulletRow`, `FieldHint`, `StampSectionItem`, and `VisualStampItem`, with the window icon bound to `assets/icon.png`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
+- **`ui/app.slint`**: Slint UI (`slint 1.19`, `winit` backend). Defines `AppWindow`, `SectionBox`, `BulletRow`, `FieldHint`, `StampSectionItem`, and `VisualStampItem`, with the window icon bound to `assets/icon.png`. Features a multi-key dropdown selector, a unified Key Manager modal (Add/Unlock existing key or Generate new keypair — all key path/browse/passphrase inputs live exclusively in this modal), a draggable vertical splitter between left inputs and right PDF preview, scrollable per-PNG stamp sections with a single top `+ Add PNG...` button, and an interactive PDF page canvas (drag/resize/delete stamps, Shift aspect-lock).
 - **`src/main.rs`**: Application entry point, Slint callbacks, page/stamp state, LRU PDF page preview cache (`PDF_PAGE_CACHE`, max 24 pages keyed by `(path, file_len, mtime, page_idx)`), and coalescing background stamp preview worker (`STAMP_PREVIEW_QUEUE` + `HANDWRITTEN_PNG_CACHE`).
 - **`src/tests/`**: Out-of-line `#[cfg(test)]` suites (`mod.rs` shared helpers, `signing.rs`, `security.rs`, `settings.rs`).
 - **`src/pdf.rs`**: PDF manipulation (`lopdf`), preview rendering (`hayro`), visual stamping (`stamp_pdf_file`), signing (`sign_pdf_file`), and verification (`verify_pdf_file`).
-- **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SIGIL_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
+- **`src/cms.rs`**: Pure-Rust ASN.1 DER CMS/PKCS#7 (`adbe.pkcs7.detached`) builder (`build_pkcs7_detached_signature`) with dynamic self-signed X.509v3 certificate (`now - 1d .. now + 10y`) and full DER cryptographic verifier (`verify_pkcs7_detached_signature`). Embeds native key signatures in unsigned attribute `OID_PDF_SLAPSTAMP_NATIVE_SIG` (`1.3.6.1.4.1.59999.1`).
 - **`src/crypto.rs`**: Private key loading, signing, verification, and generation for OpenSSH, PEM/PKCS#8 (Ed25519, RSA, ECDSA P-256), and OpenPGP. Derives a deterministic P-256 CMS key for non-RSA/non-P256 keys.
 - **`src/stamp.rs`**: Software RGBA stamp rasterizer (`ab_glyph`, system font cached once in `OnceLock<Option<FontVec>>` via `font-kit`) with 4 styles (`Full`, `LightMetadata`, `SignatureOnly`, `MetadataOnly`) rendered at natural aspect ratios (`render_dimensions_px()`), plus checkerboard preview compositing.
-- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-sigil/settings.conf` on Linux/macOS, `%APPDATA%\pdf-sigil\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
-- **`build.rs` & `assets/`**: Embeds `assets/icon.ico` into Windows `.exe` builds via `winresource`; holds `assets/icon.svg`, `assets/icon.png` (Slint window icon & macOS `.icns` source), and `assets/pdf-sigil.desktop`.
+- **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-slapstamp/settings.conf` on Linux/macOS, `%APPDATA%\pdf-slapstamp\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
+- **`build.rs` & `assets/`**: Embeds `assets/icon.ico` into Windows `.exe` builds via `winresource`; holds `assets/icon.svg`, `assets/icon.png` (Slint window icon & macOS `.icns` source), and `assets/pdf-slapstamp.desktop`.
 - **`.github/workflows/`**: Cross-platform CI (`ci.yml`: `clippy --all-targets -- -D warnings` + `cargo test` on Linux/Windows/macOS, with `poppler-utils` on Linux) and SemVer binary releases (`release.yml`: Linux `x86_64` tarball, Windows `x86_64` `.zip`, macOS `aarch64`/`x86_64` `.app` bundles, and `SHA256SUMS.txt`).
 - **Docs & Policy**: `README.md` (with `docs/screenshots/`), `LICENSE` (MIT), and `SECURITY.md` (private vulnerability reporting via GitHub Security Advisories and trust-model disclosures).
 
@@ -34,7 +34,7 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 1. **Full Cryptographic CMS Verification**: `verify_pkcs7_detached_signature` must structurally parse `ContentInfo` → `SignedData` → embedded X.509 cert → `SignerInfo`, verify `messageDigest` strictly inside `signedAttrs`, re-tag `signedAttrs` as DER `SET` (`0x31`), and cryptographically verify the ECDSA-P256 or RSA-SHA256 signature. Never downgrade to substring matching.
 2. **Full-File `/ByteRange` Coverage**: `verify_pdf_file` must reject negative/overflowing offsets, `r0 != 0`, `r2 + len2 != raw_bytes.len()` (blocks appended incremental updates), or gaps not bounded by `<` and `>`.
-3. **Mandatory Native Signature Check**: When `/PdfSigilMeta` declares a `PublicKey`, `OID_PDF_SIGIL_NATIVE_SIG` must be present in `unsignedAttrs` and cryptographically valid.
+3. **Mandatory Native Signature Check**: When `/PdfSlapStampMeta` declares a `PublicKey`, `OID_PDF_SLAPSTAMP_NATIVE_SIG` must be present in `unsignedAttrs` and cryptographically valid.
 4. **Private Key Safety**:
    - Create private keys atomically with mode `0o600` on Unix (`write_private_file`) — never `fs::write` followed by `chmod`.
    - Reject non-empty passphrases for PEM key generation (`PemEd25519`, `PemRsa2048`) rather than silently writing plaintext keys.
@@ -51,9 +51,9 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## Release & Packaging Invariants
 
-- **Linux glibc Compatibility**: Keep the Linux release job in `.github/workflows/release.yml` pinned to `ubuntu-22.04` (rather than `ubuntu-latest`) so published binaries run on older distros, bundling `assets/pdf-sigil.desktop` and `assets/icon.svg`.
+- **Linux glibc Compatibility**: Keep the Linux release job in `.github/workflows/release.yml` pinned to `ubuntu-22.04` (rather than `ubuntu-latest`) so published binaries run on older distros, bundling `assets/pdf-slapstamp.desktop` and `assets/icon.svg`.
 - **Lockfile & Release Builds**: Keep `cargo update --workspace` *without* `--offline` in `release.yml`'s `prepare` job (fresh runners lack a crates.io index cache), and keep `cargo build --release --locked` for reproducible release artifacts.
-- **macOS & Windows Packaging**: Package macOS releases as `pdf-sigil.app` bundles with `.icns` generated from `assets/icon.png` (`sips` + `iconutil`), and keep `assets/icon.ico` synced with `assets/icon.svg`/`assets/icon.png` for Windows `build.rs` embedding.
+- **macOS & Windows Packaging**: Package macOS releases as `pdf-slapstamp.app` bundles with `.icns` generated from `assets/icon.png` (`sips` + `iconutil`), and keep `assets/icon.ico` synced with `assets/icon.svg`/`assets/icon.png` for Windows `build.rs` embedding.
 - **Public Repo & Trust Docs**: Keep `README.md` and `SECURITY.md` accurate regarding the self-signed X.509 trust model (tamper-evidence, not AATL/eIDAS CA-backed), unsigned release binaries (macOS Gatekeeper / Windows SmartScreen), and never commit personal PDFs, private keys, or user-specific paths.
 
 ---

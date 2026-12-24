@@ -1,10 +1,10 @@
 [package]
-name = "pdf-sigil"
+name = "pdf-slapstamp"
 version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Cryptographic and visual PDF signing and stamping desktop application"
-repository = "https://github.com/jvenant/pdf-sigil"
+repository = "https://github.com/jvenant/pdf-slapstamp"
 
 [dependencies]
 slint = { version = "1.19", features = ["raw-window-handle-06"] }

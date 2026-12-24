@@ -1,17 +1,17 @@
-# pdf-sigil
+# pdf-slapstamp
 
-[![CI](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml/badge.svg)](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml)
-[![Security Audit](https://github.com/jvenant/pdf-sigil/actions/workflows/audit.yml/badge.svg)](https://github.com/jvenant/pdf-sigil/actions/workflows/audit.yml)
-[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/jvenant/pdf-sigil/badges/coverage.json)](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/jvenant/pdf-sigil)](https://github.com/jvenant/pdf-sigil/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/jvenant/pdf-sigil/total)](https://github.com/jvenant/pdf-sigil/releases)
+[![CI](https://github.com/jvenant/pdf-slapstamp/actions/workflows/ci.yml/badge.svg)](https://github.com/jvenant/pdf-slapstamp/actions/workflows/ci.yml)
+[![Security Audit](https://github.com/jvenant/pdf-slapstamp/actions/workflows/audit.yml/badge.svg)](https://github.com/jvenant/pdf-slapstamp/actions/workflows/audit.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/jvenant/pdf-slapstamp/badges/coverage.json)](https://github.com/jvenant/pdf-slapstamp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jvenant/pdf-slapstamp)](https://github.com/jvenant/pdf-slapstamp/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jvenant/pdf-slapstamp/total)](https://github.com/jvenant/pdf-slapstamp/releases)
 [![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#download)
 [![Built with Rust + Slint](https://img.shields.io/badge/built%20with-Rust%20%2B%20Slint-orange)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A fast, pure-Rust desktop app for **cryptographically signing** and **visually stamping** PDF documents on Linux, Windows, and macOS.
 
-![pdf-sigil main window](docs/screenshots/main-window.png)
+![pdf-slapstamp main window](docs/screenshots/main-window.png)
 
 ## Features
 
@@ -31,9 +31,9 @@ A fast, pure-Rust desktop app for **cryptographically signing** and **visually s
 
 ## Download
 
-Pre-built binaries for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`aarch64` & `x86_64`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-sigil/releases) page alongside `SHA256SUMS.txt`.
+Pre-built binaries for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`aarch64` & `x86_64`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-slapstamp/releases) page alongside `SHA256SUMS.txt`.
 
-> **Unsigned binaries:** macOS and Windows release binaries are not yet notarized or Authenticode-signed. On macOS, run `xattr -dr com.apple.quarantine pdf-sigil.app` before first launch; on Windows, click **More info → Run anyway** on the SmartScreen prompt.
+> **Unsigned binaries:** macOS and Windows release binaries are not yet notarized or Authenticode-signed. On macOS, run `xattr -dr com.apple.quarantine pdf-slapstamp.app` before first launch; on Windows, click **More info → Run anyway** on the SmartScreen prompt.
 
 ## Build from Source
 
@@ -49,7 +49,7 @@ Then build and run:
 
 ```bash
 cargo build --release
-./target/release/pdf-sigil
+./target/release/pdf-slapstamp
 ```
 
 Run tests:

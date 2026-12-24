@@ -68,7 +68,7 @@ fn test_tamper_detection_and_security() -> anyhow::Result<()> {
     // 3. Corrupt the CMS ECDSA signature bytes inside /Contents while leaving messageDigest intact
     {
         let mut corrupted = orig_bytes.clone();
-        // Locate /Contents <...> hex block and flip a hex char in the CMS signature (just before OID_PDF_SIGIL_NATIVE_SIG)
+        // Locate /Contents <...> hex block and flip a hex char in the CMS signature (just before OID_PDF_SLAPSTAMP_NATIVE_SIG)
         let native_oid_hex = b"06092B0601040183D45F01";
         let oid_pos = corrupted
             .windows(native_oid_hex.len())
@@ -83,7 +83,7 @@ fn test_tamper_detection_and_security() -> anyhow::Result<()> {
         assert!(rep.is_signed && !rep.signature_valid, "corrupted CMS signature must fail cryptographic verification");
     }
 
-    // 4. Strip OID_PDF_SIGIL_NATIVE_SIG from /Contents (keeping CMS signature valid!)
+    // 4. Strip OID_PDF_SLAPSTAMP_NATIVE_SIG from /Contents (keeping CMS signature valid!)
     {
         let mut stripped = orig_bytes.clone();
         let native_oid_hex = b"06092B0601040183D45F01";
@@ -91,14 +91,14 @@ fn test_tamper_detection_and_security() -> anyhow::Result<()> {
             .windows(native_oid_hex.len())
             .position(|w| w == native_oid_hex)
             .expect("expected native signature OID in /Contents hex");
-        // Change OID last byte from 01 -> 02 so OID_PDF_SIGIL_NATIVE_SIG is absent
+        // Change OID last byte from 01 -> 02 so OID_PDF_SLAPSTAMP_NATIVE_SIG is absent
         stripped[oid_pos + native_oid_hex.len() - 1] = b'2';
         let p = temp_dir.join("stripped_native_sig.pdf");
         std::fs::write(&p, &stripped)?;
         let rep = verify_pdf_file(&p)?;
         assert!(
             rep.is_signed && !rep.signature_valid,
-            "stripping native signature attribute must fail when /PdfSigilMeta has PublicKey"
+            "stripping native signature attribute must fail when /PdfSlapStampMeta has PublicKey"
         );
     }
 

@@ -29,8 +29,8 @@ const BYTE_RANGE_SEARCH_WINDOW: usize = 4096;
 const ANNOT_FLAG_PRINT_LOCKED: i64 = 4 | 128;
 /// ISO 32000 §12.7.2 AcroForm `/SigFlags`: SignaturesExist (1) | AppendOnly (2).
 const SIG_FLAGS_EXIST_APPEND_ONLY: i64 = 1 | 2;
-/// Version stored in our `/PdfSigilMeta` catalog dictionary.
-const PDF_SIGIL_META_VERSION: &str = "2.0";
+/// Version stored in our `/PdfSlapStampMeta` catalog dictionary.
+const PDF_SLAPSTAMP_META_VERSION: &str = "2.0";
 
 /// Default A4 page dimensions in PDF points (72 pt/in) when a page lacks `/CropBox` and `/MediaBox`.
 const A4_WIDTH_PT: f32 = 595.28;
@@ -241,7 +241,7 @@ pub fn sign_pdf_file(
         .and_then(Object::as_reference)
         .context("PDF trailer is missing /Root reference")?;
 
-    let meta_id = attach_pdf_sigil_meta(
+    let meta_id = attach_pdf_slapstamp_meta(
         &mut doc,
         key_bundle,
         key_name,
@@ -281,7 +281,7 @@ pub fn sign_pdf_file(
     })
 }
 
-fn attach_pdf_sigil_meta(
+fn attach_pdf_slapstamp_meta(
     doc: &mut Document,
     key_bundle: &LoadedKeyBundle,
     key_name: &str,
@@ -290,8 +290,8 @@ fn attach_pdf_sigil_meta(
     page_count: usize,
 ) -> ObjectId {
     let mut meta_dict = dictionary! {
-        "Type" => "PdfSigilMeta",
-        "Version" => pdf_hex_string(PDF_SIGIL_META_VERSION),
+        "Type" => "PdfSlapStampMeta",
+        "Version" => pdf_hex_string(PDF_SLAPSTAMP_META_VERSION),
         "Signer" => pdf_hex_string(signer_name),
         "Timestamp" => pdf_hex_string(timestamp),
         "KeyFormat" => pdf_hex_string(&key_bundle.metadata.format),
@@ -308,7 +308,7 @@ fn attach_pdf_sigil_meta(
 
 /// Inserts an ISO 32000 `/Type /Sig` dictionary + invisible `/FT /Sig` widget annotation,
 /// wiring it into the first page's `/Annots`, preserving existing `/AcroForm` fields, and
-/// attaching `/PdfSigilMeta` to `/Root`.
+/// attaching `/PdfSlapStampMeta` to `/Root`.
 fn attach_signature_field(
     doc: &mut Document,
     root_id: ObjectId,
@@ -361,7 +361,7 @@ fn attach_signature_field(
         .as_dict_mut()?
         .set("Annots", Object::Array(annots));
 
-    // Preserve existing /AcroForm fields when adding our signature field & /PdfSigilMeta
+    // Preserve existing /AcroForm fields when adding our signature field & /PdfSlapStampMeta
     let mut acroform = doc
         .get_object(root_id)
         .and_then(Object::as_dict)
@@ -386,7 +386,7 @@ fn attach_signature_field(
         .and_then(Object::as_dict_mut)
         .context("PDF /Root is not a dictionary")?;
     root_dict.set("AcroForm", Object::Reference(acroform_id));
-    root_dict.set("PdfSigilMeta", Object::Reference(meta_id));
+    root_dict.set("PdfSlapStampMeta", Object::Reference(meta_id));
 
     Ok(())
 }
@@ -513,7 +513,7 @@ fn validate_byte_range(sig_dict: &Dictionary, raw_bytes: &[u8]) -> Result<ByteRa
     Ok(ByteRangeCheck::Valid(r0, len1, r2, len2))
 }
 
-/// Builds the initial `PdfVerificationReport` from `/PdfSigilMeta` (falling back to `/Sig` fields)
+/// Builds the initial `PdfVerificationReport` from `/PdfSlapStampMeta` (falling back to `/Sig` fields)
 /// and returns `(report, embedded_public_key)`.
 fn build_verification_report(
     doc: &Document,
@@ -528,7 +528,7 @@ fn build_verification_report(
         .ok()
         .and_then(|root_id| doc.get_object(root_id).ok())
         .and_then(|o| o.as_dict().ok())
-        .and_then(|rd| rd.get(b"PdfSigilMeta").ok())
+        .and_then(|rd| rd.get(b"PdfSlapStampMeta").ok())
         .and_then(|o| resolve_dict(doc, o));
 
     let meta_or = |key: &[u8], fallback: String| {
@@ -616,11 +616,11 @@ pub fn verify_pdf_file(pdf_path: &Path) -> Result<PdfVerificationReport> {
         }
     };
 
-    // 2. If /PdfSigilMeta declares a PublicKey, require and verify the native cryptographic signature
+    // 2. If /PdfSlapStampMeta declares a PublicKey, require and verify the native cryptographic signature
     if !public_key.is_empty() {
         let Some(native_sig) = native_sig_opt else {
             report.status_summary =
-                "INVALID: /PdfSigilMeta specifies a public key, but the native signature attribute is missing from CMS."
+                "INVALID: /PdfSlapStampMeta specifies a public key, but the native signature attribute is missing from CMS."
                     .to_string();
             return Ok(report);
         };
@@ -723,7 +723,7 @@ fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{}.pdf-sigil-tmp-{}-{}", file_name, std::process::id(), nonce));
+    let tmp_path = parent.join(format!(".{}.pdf-slapstamp-tmp-{}-{}", file_name, std::process::id(), nonce));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp_path)?;

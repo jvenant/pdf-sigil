@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=PDF Sigil
+Name=PDF SlapStamp
 Comment=Cryptographic and visual PDF signing and stamping
-Exec=pdf-sigil
-Icon=pdf-sigil
+Exec=pdf-slapstamp
+Icon=pdf-slapstamp
 Categories=Office;Utility;Security;
 Terminal=false
 MimeType=application/pdf;

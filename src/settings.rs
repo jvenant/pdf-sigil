@@ -52,24 +52,24 @@ impl AppSettings {
         #[cfg(target_os = "windows")]
         {
             if let Some(appdata) = std::env::var_os("APPDATA") {
-                return PathBuf::from(appdata).join("pdf-sigil").join("settings.conf");
+                return PathBuf::from(appdata).join("pdf-slapstamp").join("settings.conf");
             }
         }
 
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
             if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("pdf-sigil").join("settings.conf");
+                return PathBuf::from(xdg).join("pdf-slapstamp").join("settings.conf");
             }
         }
 
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             return PathBuf::from(home)
                 .join(".config")
-                .join("pdf-sigil")
+                .join("pdf-slapstamp")
                 .join("settings.conf");
         }
 
-        PathBuf::from(".pdf-sigil-settings.conf")
+        PathBuf::from(".pdf-slapstamp-settings.conf")
     }
 
     pub fn load() -> Self {
@@ -202,7 +202,7 @@ impl AppSettings {
         let sanitize = |s: &str| s.replace(['\r', '\n'], " ");
 
         let mut body = format!(
-            "# pdf-sigil persistent user settings\n\
+            "# pdf-slapstamp persistent user settings\n\
              selected_key_index={}\n\
              selected_png_index={}\n\
              signer_name={}\n\
