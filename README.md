@@ -1,8 +1,12 @@
 # pdf-sigil
 
 [![CI](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml/badge.svg)](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml)
+[![Security Audit](https://github.com/jvenant/pdf-sigil/actions/workflows/audit.yml/badge.svg)](https://github.com/jvenant/pdf-sigil/actions/workflows/audit.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/jvenant/pdf-sigil/badges/coverage.json)](https://github.com/jvenant/pdf-sigil/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/jvenant/pdf-sigil)](https://github.com/jvenant/pdf-sigil/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jvenant/pdf-sigil/total)](https://github.com/jvenant/pdf-sigil/releases)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#download)
+[![Built with Rust + Slint](https://img.shields.io/badge/built%20with-Rust%20%2B%20Slint-orange)](#build-from-source)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A fast, pure-Rust desktop app for **cryptographically signing** and **visually stamping** PDF documents on Linux, Windows, and macOS.
