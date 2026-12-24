@@ -8,52 +8,75 @@
       <stop offset="0%" stop-color="#ffffff"/>
       <stop offset="100%" stop-color="#e2e8f0"/>
     </linearGradient>
-    <linearGradient id="seal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3b82f6"/>
+    <linearGradient id="handle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60a5fa"/>
       <stop offset="55%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#4338ca"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
     </linearGradient>
-    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1d4ed8"/>
-      <stop offset="100%" stop-color="#1e3a8a"/>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#0f172a"/>
     </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="50%" stop-color="#e11d48"/>
+      <stop offset="100%" stop-color="#be123c"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-15%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#020617" flood-opacity="0.45"/>
+    </filter>
   </defs>
 
   <!-- App rounded square container -->
   <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#bg)"/>
   <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="#334155" stroke-width="6"/>
 
-  <!-- PDF Document sheet with folded top-right corner -->
-  <path d="M126 88 H292 L374 170 V394 C374 409.5 361.5 422 346 422 H126 C110.5 422 98 409.5 98 394 V116 C98 100.5 110.5 88 126 88 Z"
-        fill="url(#paper)" stroke="#cbd5e1" stroke-width="4"/>
-  <!-- Folded corner -->
-  <path d="M292 88 V146 C292 159.3 302.7 170 316 170 H374 Z" fill="#cbd5e1"/>
+  <!-- PDF Document sheet (slightly tilted left for dynamic energy) -->
+  <g transform="translate(-14, 14) rotate(-5 210 270)" filter="url(#shadow)">
+    <path d="M94 92 H256 L332 168 V402 C332 417 320 429 305 429 H94 C79 429 67 417 67 402 V119 C67 104 79 92 94 92 Z"
+          fill="url(#paper)" stroke="#cbd5e1" stroke-width="4"/>
+    <!-- Folded corner -->
+    <path d="M256 92 V146 C256 158 266 168 278 168 H332 Z" fill="#cbd5e1"/>
 
-  <!-- Document lines -->
-  <rect x="136" y="152" width="124" height="18" rx="9" fill="#3b82f6"/>
-  <rect x="136" y="198" width="198" height="14" rx="7" fill="#94a3b8"/>
-  <rect x="136" y="232" width="176" height="14" rx="7" fill="#94a3b8"/>
-  <rect x="136" y="266" width="132" height="14" rx="7" fill="#cbd5e1"/>
+    <!-- Document placeholder lines -->
+    <rect x="102" y="148" width="114" height="16" rx="8" fill="#3b82f6"/>
+    <rect x="102" y="186" width="182" height="12" rx="6" fill="#94a3b8"/>
+    <rect x="102" y="214" width="150" height="12" rx="6" fill="#cbd5e1"/>
 
-  <!-- Stylized signature stroke on document -->
-  <path d="M136 356 C158 326, 178 378, 200 342 C216 318, 228 364, 248 346"
-        fill="none" stroke="#1e3a8a" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="134" y1="378" x2="254" y2="378" stroke="#94a3b8" stroke-width="6" stroke-linecap="round"/>
+    <!-- Bold crimson rubber-stamp imprint slapped cleanly onto the lower page -->
+    <g transform="translate(196 342) rotate(-6)">
+      <rect x="-94" y="-44" width="188" height="88" rx="16" fill="#fff1f2" stroke="url(#ink)" stroke-width="11"/>
+      <rect x="-80" y="-31" width="160" height="62" rx="9" fill="none" stroke="#e11d48" stroke-width="3.5" stroke-dasharray="10 6" opacity="0.75"/>
+      <!-- Handwritten squiggle + crisp verification checkmark -->
+      <path d="M-60 8 C-46 -18, -30 24, -12 -4 C0 -20, 10 14, 22 0"
+            fill="none" stroke="#be123c" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M36 2 L50 16 L72 -14"
+            fill="none" stroke="#e11d48" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
 
-  <!-- Seal ribbon tails -->
-  <path d="M312 374 L286 456 L326 436 L350 462 L354 382 Z" fill="url(#ribbon)"/>
-  <path d="M388 374 L414 456 L374 436 L350 462 L346 382 Z" fill="#1e40af"/>
+  <!-- Crisp "SLAP!" impact burst accents -->
+  <g stroke="#fbbf24" stroke-width="10" stroke-linecap="round" fill="none">
+    <!-- Impact sparks near right edge of stamp pad -->
+    <path d="M432 308 L458 304"/>
+    <path d="M416 348 L444 366"/>
+    <path d="M380 374 L394 402"/>
+  </g>
 
-  <!-- Cryptographic Wax Seal Sigil (12-point medallion) -->
-  <g transform="translate(350 338)">
-    <!-- Outer medallion glow/border -->
-    <circle r="102" fill="#0f172a" opacity="0.28"/>
-    <path d="M0,-96 L22,-84 L48,-83 L60,-60 L83,-48 L84,-22 L96,0 L84,22 L83,48 L60,60 L48,83 L22,84 L0,96 L-22,84 L-48,83 L-60,60 L-83,48 L-84,22 L-96,0 L-84,-22 L-83,-48 L-60,-60 L-48,-83 L-22,-84 Z"
-          fill="url(#seal)" stroke="#93c5fd" stroke-width="5" stroke-linejoin="round"/>
-    <!-- Inner embossed ring -->
-    <circle r="68" fill="none" stroke="#bfdbfe" stroke-width="4" stroke-dasharray="10 6" opacity="0.85"/>
-    <!-- Crisp verification checkmark inside seal -->
-    <path d="M-32 4 L-10 26 L36 -24"
-          fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Classic Rubber Stamp mid-slap (tilted dynamically from top-right) -->
+  <g transform="translate(352 204) rotate(25)" filter="url(#shadow)">
+    <!-- Handle stem + bulbous ergonomic knob -->
+    <path d="M-24 22 C-24 -12, -48 -38, -48 -78 C-48 -114, -28 -134, 0 -134 C28 -134, 48 -114, 48 -78 C48 -38, 24 -12, 24 22 Z"
+          fill="url(#handle)" stroke="#93c5fd" stroke-width="5"/>
+    <!-- Specular shine on knob -->
+    <path d="M-26 -92 C-26 -108, -14 -116, -4 -116"
+          fill="none" stroke="#dbeafe" stroke-width="9" stroke-linecap="round" opacity="0.85"/>
+    <!-- Collar ring -->
+    <rect x="-36" y="14" width="72" height="18" rx="9" fill="#1e40af" stroke="#93c5fd" stroke-width="3"/>
+    <!-- Wide stamp mount block -->
+    <path d="M-86 32 H86 C98 32 106 40 106 52 V76 C106 84 100 90 92 90 H-92 C-100 90 -106 84 -106 76 V52 C-106 40 -98 32 -86 32 Z"
+          fill="url(#base)" stroke="#64748b" stroke-width="5"/>
+    <!-- Crimson rubber ink pad strip at bottom of stamp -->
+    <rect x="-92" y="90" width="184" height="22" rx="7" fill="url(#ink)" stroke="#fda4af" stroke-width="3"/>
   </g>
 </svg>

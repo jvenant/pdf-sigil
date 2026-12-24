@@ -692,9 +692,66 @@ export component AppWindow inherits Window {
                                                 x: parent.width * 0.09;
                                                 y: parent.height * (0.08 + line_idx * 0.065);
                                                 width: parent.width * (line_idx == 0 ? 0.50 : (Math.mod(line_idx, 3) == 2 ? 0.68 : 0.82));
-                                                height: line_idx == 0 ? 6px : 3px;
+                                                height: line_idx == 0 ? 7px : 4px;
                                                 border-radius: 2px;
-                                                background: line_idx == 0 ? #cbd5e1 : #f1f5f9;
+                                                background: line_idx == 0 ? #94a3b8 : #cbd5e1;
+                                            }
+
+                                            // Centered & middle-aligned brand placeholder when no input PDF is loaded yet
+                                            if !root.has-pdf-page-preview && root.page-stamps.length == 0 : Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+
+                                                VerticalLayout {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    padding: 24px;
+                                                    alignment: center;
+
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            background: #ffffffeb;
+                                                            border-radius: 12px;
+                                                            border-width: 1px;
+                                                            border-color: #e2e8f0;
+                                                            drop-shadow-blur: 14px;
+                                                            drop-shadow-color: #0f172a18;
+                                                            max-width: 260px;
+
+                                                            VerticalLayout {
+                                                                padding: 18px;
+                                                                spacing: 8px;
+                                                                alignment: center;
+
+                                                                HorizontalLayout {
+                                                                    alignment: center;
+                                                                    Image {
+                                                                        source: @image-url("../assets/icon.png");
+                                                                        width: 80px;
+                                                                        height: 80px;
+                                                                        image-fit: contain;
+                                                                        opacity: 0.95;
+                                                                    }
+                                                                }
+                                                                Text {
+                                                                    text: "PDF SlapStamp";
+                                                                    font-size: 16px;
+                                                                    font-weight: 700;
+                                                                    color: #1e293b;
+                                                                    horizontal-alignment: center;
+                                                                }
+                                                                Text {
+                                                                    text: "Select an input PDF to preview and drag stamps onto the page.";
+                                                                    font-size: 11px;
+                                                                    color: #64748b;
+                                                                    horizontal-alignment: center;
+                                                                    wrap: word-wrap;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
 
                                             // Render all stamps placed on this page
@@ -868,67 +925,114 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Block 3: Output PDF & Verification Status
-                    SectionBox {
-                        title: "Output";
+                    // Block 3: Output PDF & Verification Status + full-height square logo on the right
+                    HorizontalLayout {
+                        spacing: 8px;
                         vertical-stretch: 0;
-                        VerticalBox {
-                            padding: 8px;
-                            spacing: 6px;
-                            alignment: start;
 
-                            HorizontalBox {
-                                padding: 0px;
+                        output_section := SectionBox {
+                            title: "Output";
+                            horizontal-stretch: 1;
+                            VerticalBox {
+                                padding: 8px;
                                 spacing: 6px;
+                                alignment: start;
+
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Output PDF:";
+                                        width: 110px;
+                                        vertical-alignment: center;
+                                    }
+                                    LineEdit {
+                                        text <=> root.output-pdf-path;
+                                        placeholder-text: root.selected-key-index > 0 ? "Path for signed output PDF..." : "Path for stamped output PDF...";
+                                        horizontal-stretch: 1;
+                                        edited => { root.output-pdf-edited(); }
+                                    }
+                                    Button {
+                                        text: "Browse...";
+                                        clicked => { root.browse-output-pdf(); }
+                                    }
+                                }
+
+                                VerticalBox {
+                                    padding: 0px;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.sign-status-error
+                                            ? root.sign-status-text
+                                            : (root.sign-action-succeeded && !root.output-pdf-is-signed
+                                                ? root.sign-status-text
+                                                : root.output-pdf-status-summary);
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: (root.sign-status-error || root.output-pdf-has-error)
+                                            ? #dc2626
+                                            : ((root.output-pdf-key-valid || root.sign-action-succeeded)
+                                                ? #16a34a
+                                                : #64748b);
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: (!root.sign-status-error && root.output-pdf-crypto-details != "")
+                                            ? root.output-pdf-crypto-details : " ";
+                                        font-size: 11px;
+                                        color: root.output-pdf-has-error ? #b91c1c : #64748b;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+
+                        slap_btn := Rectangle {
+                            property <bool> action-enabled: root.selected-key-index == 0 || root.key-is-valid;
+                            width: max(126px, output_section.preferred-height);
+                            height: output_section.preferred-height;
+                            horizontal-stretch: 0;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: !self.action-enabled ? Palette.border : #60a5fa;
+                            background: !self.action-enabled
+                                ? #64748b33
+                                : (slap_btn_ta.pressed ? #1e40af : (slap_btn_ta.has-hover ? #1d4ed8 : #2563eb));
+                            opacity: self.action-enabled ? 1.0 : 0.55;
+
+                            VerticalLayout {
+                                padding-top: slap_btn_ta.pressed ? 7px : 6px;
+                                padding-bottom: slap_btn_ta.pressed ? 5px : 6px;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    vertical-stretch: 1;
+                                    Image {
+                                        source: @image-url("../assets/icon.png");
+                                        min-height: 44px;
+                                        image-fit: contain;
+                                    }
+                                }
                                 Text {
-                                    text: "Output PDF:";
-                                    width: 110px;
-                                    vertical-alignment: center;
-                                }
-                                LineEdit {
-                                    text <=> root.output-pdf-path;
-                                    placeholder-text: root.selected-key-index > 0 ? "Path for signed output PDF..." : "Path for stamped output PDF...";
-                                    horizontal-stretch: 1;
-                                    edited => { root.output-pdf-edited(); }
-                                }
-                                Button {
-                                    text: "Browse...";
-                                    clicked => { root.browse-output-pdf(); }
-                                }
-                                Button {
                                     text: root.selected-key-index > 0 ? "Sign & Stamp PDF" : "Stamp PDF";
-                                    primary: true;
-                                    enabled: root.selected-key-index == 0 || root.key-is-valid;
-                                    clicked => { root.sign-pdf-clicked(); }
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: slap_btn.action-enabled ? #ffffff : Palette.foreground;
+                                    horizontal-alignment: center;
+                                    vertical-stretch: 0;
                                 }
                             }
 
-                            VerticalBox {
-                                padding: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: root.sign-status-error
-                                        ? root.sign-status-text
-                                        : (root.sign-action-succeeded && !root.output-pdf-is-signed
-                                            ? root.sign-status-text
-                                            : root.output-pdf-status-summary);
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: (root.sign-status-error || root.output-pdf-has-error)
-                                        ? #dc2626
-                                        : ((root.output-pdf-key-valid || root.sign-action-succeeded)
-                                            ? #16a34a
-                                            : #64748b);
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
-                                }
-                                if !root.sign-status-error && root.output-pdf-crypto-details != "" : Text {
-                                    text: root.output-pdf-crypto-details;
-                                    font-size: 11px;
-                                    color: root.output-pdf-has-error ? #b91c1c : #64748b;
-                                    overflow: elide;
-                                }
+                            slap_btn_ta := TouchArea {
+                                enabled: slap_btn.action-enabled;
+                                mouse-cursor: slap_btn.action-enabled ? MouseCursor.pointer : MouseCursor.default;
+                                clicked => { root.sign-pdf-clicked(); }
                             }
                         }
                     }

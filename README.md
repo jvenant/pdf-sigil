@@ -1,4 +1,4 @@
-# pdf-slapstamp
+<h1><img src="assets/icon.svg" width="36" height="36" align="absmiddle" alt="PDF SlapStamp logo" /> pdf-slapstamp</h1>
 
 [![CI](https://github.com/jvenant/pdf-slapstamp/actions/workflows/ci.yml/badge.svg)](https://github.com/jvenant/pdf-slapstamp/actions/workflows/ci.yml)
 [![Security Audit](https://github.com/jvenant/pdf-slapstamp/actions/workflows/audit.yml/badge.svg)](https://github.com/jvenant/pdf-slapstamp/actions/workflows/audit.yml)
