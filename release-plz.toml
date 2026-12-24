@@ -4,6 +4,8 @@
 [workspace]
 # Desktop app distributed via GitHub Releases (not published to crates.io)
 publish = false
+git_only = true
+semver_check = false
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true

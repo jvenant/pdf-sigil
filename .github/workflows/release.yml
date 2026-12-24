@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       releases_created: ${{ steps.release-plz.outputs.releases_created }}
-      tag: ${{ steps.extract.outputs.tag }}
+      tag: ${{ steps.release-plz.outputs.tag }}
 
     steps:
       - name: Checkout
@@ -42,20 +42,26 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run release-plz
-        id: release-plz
-        uses: release-plz/action@v0.5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install release-plz
+        uses: taiki-e/install-action@release-plz
 
-      - name: Extract released tag
-        id: extract
+      - name: Run release-plz (PR & Release)
+        id: release-plz
         shell: bash
         env:
-          RELEASES: ${{ steps.release-plz.outputs.releases }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG=$(printf '%s' "${RELEASES:-[]}" | jq -r '.[0].tag // ""')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          release-plz release-pr --git-token "$GITHUB_TOKEN"
+          OUT=$(release-plz release --git-token "$GITHUB_TOKEN" --output json)
+          TAG=$(printf '%s' "${OUT:-{}}" | jq -r '.releases[0].tag // ""')
+          if [ -n "$TAG" ]; then
+            echo "releases_created=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "releases_created=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   resolve:
