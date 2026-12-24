@@ -81,50 +81,30 @@ pub fn render_all_styles(handwritten: Option<&RgbaImage>, data: &StampData) -> [
 static SYSTEM_FONT: OnceLock<Option<FontVec>> = OnceLock::new();
 
 fn load_system_font() -> Option<FontVec> {
-    // 1. Try font-kit (DirectWrite on Windows, Fontconfig on Linux, CoreText on macOS)
-    if let Ok(handle) = SystemSource::new().select_best_match(&[FamilyName::SansSerif], &Properties::new()) {
-        match handle {
-            font_kit::handle::Handle::Path { path, font_index } => {
-                if let Ok(bytes) = fs::read(&path) {
-                    if let Ok(font) = FontVec::try_from_vec_and_index(bytes, font_index) {
-                        return Some(font);
-                    }
-                }
-            }
-            font_kit::handle::Handle::Memory { bytes, font_index } => {
-                if let Ok(font) = FontVec::try_from_vec_and_index((*bytes).clone(), font_index) {
-                    return Some(font);
-                }
-            }
-        }
-    }
-
-    // 2. Explicit cross-platform fallback paths (Windows, macOS & Linux)
-    let fallback_paths = [
-        // Windows standard fonts
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        r"C:\Windows\Fonts\calibri.ttf",
-        r"C:\Windows\Fonts\tahoma.ttf",
-        // macOS standard fonts
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        // Linux common paths
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/gnu-free/FreeSans.ttf",
+    let source = SystemSource::new();
+    let candidates = [
+        FamilyName::SansSerif,
+        FamilyName::Title("DejaVu Sans".into()),
+        FamilyName::Title("Liberation Sans".into()),
+        FamilyName::Title("Noto Sans".into()),
+        FamilyName::Title("Arial".into()),
     ];
 
-    for p in fallback_paths {
-        if let Ok(bytes) = fs::read(p) {
-            if let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0) {
-                return Some(font);
+    for family in candidates {
+        let Ok(handle) = source.select_best_match(&[family], &Properties::new()) else {
+            continue;
+        };
+        let (bytes, font_index) = match handle {
+            font_kit::handle::Handle::Path { path, font_index } => {
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                (bytes, font_index)
             }
+            font_kit::handle::Handle::Memory { bytes, font_index } => ((*bytes).clone(), font_index),
+        };
+        if let Ok(font) = FontVec::try_from_vec_and_index(bytes, font_index) {
+            return Some(font);
         }
     }
 
