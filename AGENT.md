@@ -25,7 +25,7 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 - **`src/stamp.rs`**: Software RGBA stamp rasterizer (`ab_glyph`, system font cached once in `OnceLock<Option<FontVec>>` via `font-kit`) with 4 styles (`Full`, `LightMetadata`, `SignatureOnly`, `MetadataOnly`) rendered at natural aspect ratios (`render_dimensions_px()`), plus checkerboard preview compositing.
 - **`src/settings.rs`**: Persistent user preferences (`~/.config/pdf-slapstamp/settings.conf` on Linux/macOS, `%APPDATA%\pdf-slapstamp\settings.conf` on Windows). Never stores passphrases and does not reopen previous input/output PDFs on startup.
 - **`build.rs` & `assets/`**: Embeds `assets/icon.ico` into Windows `.exe` builds via `winresource`; holds `assets/icon.svg`, `assets/icon.png` (Slint window icon & macOS `.icns` source), and `assets/pdf-slapstamp.desktop`.
-- **`.github/workflows/`**: Cross-platform CI (`ci.yml`: `clippy --all-targets -- -D warnings` + `cargo test` on Linux/Windows/macOS, with `poppler-utils` on Linux) and SemVer binary releases (`release.yml`: Linux `x86_64` tarball, Windows `x86_64` `.zip`, macOS `aarch64`/`x86_64` `.app` bundles, and `SHA256SUMS.txt`).
+- **`.github/workflows/` & `.github/actions/`**: Shared Linux dependency composite action (`.github/actions/setup-linux-deps/action.yml`), cross-platform CI (`ci.yml`: `clippy --all-targets -- -D warnings` + `cargo test` on Linux/Windows/macOS + `cargo-llvm-cov` badge), supply-chain audit (`audit.yml`: `cargo-deny` configured via `deny.toml`), and automated releases (`release.yml`: `release-plz` PR/tag/changelog via `release-plz.toml`, native `.deb`/`.AppImage`/`.dmg`/`.msi`/`.exe` installers via `cargo-packager` + `Packager.toml`, and `softprops/action-gh-release@v3` with `SHA256SUMS.txt`).
 - **Docs & Policy**: `README.md` (with `docs/screenshots/`), `LICENSE` (MIT), and `SECURITY.md` (private vulnerability reporting via GitHub Security Advisories and trust-model disclosures).
 
 ---
@@ -51,9 +51,8 @@ cargo fmt --check                          # Formatting (rustfmt.toml: max_width
 
 ## Release & Packaging Invariants
 
-- **Linux glibc Compatibility**: Keep the Linux release job in `.github/workflows/release.yml` pinned to `ubuntu-22.04` (rather than `ubuntu-latest`) so published binaries run on older distros, bundling `assets/pdf-slapstamp.desktop` and `assets/icon.svg`.
-- **Lockfile & Release Builds**: Keep `cargo update --workspace` *without* `--offline` in `release.yml`'s `prepare` job (fresh runners lack a crates.io index cache), and keep `cargo build --release --locked` for reproducible release artifacts.
-- **macOS & Windows Packaging**: Package macOS releases as `pdf-slapstamp.app` bundles with `.icns` generated from `assets/icon.png` (`sips` + `iconutil`), and keep `assets/icon.ico` synced with `assets/icon.svg`/`assets/icon.png` for Windows `build.rs` embedding.
+- **Linux glibc Compatibility**: Keep the Linux release job in `.github/workflows/release.yml` pinned to `ubuntu-22.04` (rather than `ubuntu-latest`) so published `.deb`/`.AppImage` installers run on older distros.
+- **Reproducible Release Builds**: Keep `cargo build --release --locked` in `release.yml`, version bumps + `CHANGELOG.md` managed via `release-plz.toml`, and native installer metadata in `Packager.toml` (keeping `assets/icon.ico` synced with `assets/icon.svg`/`assets/icon.png`).
 - **Public Repo & Trust Docs**: Keep `README.md` and `SECURITY.md` accurate regarding the self-signed X.509 trust model (tamper-evidence, not AATL/eIDAS CA-backed), unsigned release binaries (macOS Gatekeeper / Windows SmartScreen), and never commit personal PDFs, private keys, or user-specific paths.
 
 ---

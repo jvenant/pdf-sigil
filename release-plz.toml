@@ -1,0 +1,12 @@
+# release-plz configuration
+# Docs: https://release-plz.dev/docs/config
+
+[workspace]
+# Desktop app distributed via GitHub Releases (not published to crates.io)
+publish = false
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "pdf-slapstamp v{{ version }}"
+git_release_draft = false
+changelog_update = true

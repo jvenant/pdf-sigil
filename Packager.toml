@@ -1,0 +1,20 @@
+# cargo-packager configuration
+# Version, description, homepage, and binary metadata are inherited from Cargo.toml.
+
+product-name = "PDF SlapStamp"
+identifier = "io.github.jvenant.pdf-slapstamp"
+category = "Utility"
+license-file = "LICENSE"
+out-dir = "dist"
+icons = [
+    "assets/icon.png",
+    "assets/icon.ico",
+]
+
+[[binaries]]
+path = "pdf-slapstamp"
+main = true
+
+[deb]
+section = "utils"
+priority = "optional"

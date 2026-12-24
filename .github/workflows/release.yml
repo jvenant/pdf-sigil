@@ -2,36 +2,36 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
     inputs:
-      bump:
-        description: SemVer bump (ignored if explicit version is provided)
-        type: choice
-        default: patch
-        options:
-          - patch
-          - minor
-          - major
-      version:
-        description: Explicit SemVer version without leading 'v' (e.g. 0.2.0 or 1.0.0-rc.1)
+      tag:
+        description: Existing tag to package & publish (leave empty to run release-plz)
         required: false
         type: string
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
+  pull-requests: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  prepare:
-    name: Prepare SemVer Tag
+  release-plz:
+    name: Release-plz (PR & Tag)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      ref: ${{ steps.version.outputs.ref }}
+      releases_created: ${{ steps.release-plz.outputs.releases_created }}
+      tag: ${{ steps.extract.outputs.tag }}
 
     steps:
       - name: Checkout
@@ -39,81 +39,62 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Rust toolchain (for Cargo.lock update)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Resolve or bump SemVer version
-        id: version
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract released tag
+        id: extract
+        shell: bash
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          set -euo pipefail
+          TAG=$(printf '%s' "${RELEASES:-[]}" | jq -r '.[0].tag // ""')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  resolve:
+    name: Resolve Release Target
+    needs: [release-plz]
+    if: always() && (needs.release-plz.result == 'success' || needs.release-plz.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      ref: ${{ steps.resolve.outputs.ref }}
+
+    steps:
+      - name: Determine whether to build installers
+        id: resolve
         shell: bash
         run: |
           set -euo pipefail
-
-          CURRENT_VERSION=$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n1)
-          if [ -z "$CURRENT_VERSION" ]; then
-            echo "Could not read version from Cargo.toml" >&2
-            exit 1
+          TAG=""
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${{ needs.release-plz.outputs.releases_created }}" = "true" ] && [ -n "${{ needs.release-plz.outputs.tag }}" ]; then
+            TAG="${{ needs.release-plz.outputs.tag }}"
           fi
 
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-            TAG_VERSION="${TAG#v}"
-            if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "Tag '$TAG' is not valid SemVer (expected vMAJOR.MINOR.PATCH[-prerelease])" >&2
-              exit 1
-            fi
-            if [ "$TAG_VERSION" != "$CURRENT_VERSION" ]; then
-              echo "Tag version ($TAG_VERSION) does not match Cargo.toml version ($CURRENT_VERSION)" >&2
-              exit 1
-            fi
+          if [ -n "$TAG" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
             echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+            echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
           else
-            EXPLICIT="${{ inputs.version }}"
-            if [ -n "$EXPLICIT" ]; then
-              NEXT_VERSION="${EXPLICIT#v}"
-              if ! [[ "$NEXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-                echo "Invalid explicit SemVer version: '$EXPLICIT'" >&2
-                exit 1
-              fi
-            else
-              BASE="${CURRENT_VERSION%%-*}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
-              case "${{ inputs.bump }}" in
-                major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
-                minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
-                patch) PATCH=$((PATCH + 1)) ;;
-                *) echo "Unsupported bump: ${{ inputs.bump }}" >&2; exit 1 ;;
-              esac
-              NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-            fi
-
-            TAG="v${NEXT_VERSION}"
-            if git rev-parse "$TAG" >/dev/null 2>&1; then
-              echo "Tag $TAG already exists" >&2
-              exit 1
-            fi
-
-            if [ "$NEXT_VERSION" != "$CURRENT_VERSION" ]; then
-              sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"${NEXT_VERSION}\"/" Cargo.toml
-              cargo update --workspace
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add Cargo.toml Cargo.lock
-              git commit -m "Release ${TAG}"
-              git push origin HEAD:main
-            fi
-
-            git tag -a "$TAG" -m "Release ${TAG}"
-            git push origin "refs/tags/${TAG}"
-
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            echo "ref=refs/tags/${TAG}" >> "$GITHUB_OUTPUT"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
-    name: Build (${{ matrix.asset_suffix }})
-    needs: prepare
+    name: Package (${{ matrix.asset_suffix }})
+    needs: [resolve]
+    if: needs.resolve.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -122,42 +103,31 @@ jobs:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
-            archive: linux-tar
-            bin: pdf-slapstamp
+            formats: deb,appimage
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_suffix: windows-x86_64
-            archive: win-zip
-            bin: pdf-slapstamp.exe
+            formats: wix,nsis
           - os: macos-latest
             target: aarch64-apple-darwin
             asset_suffix: macos-aarch64
-            archive: macos-app
-            bin: pdf-slapstamp
+            formats: dmg
           - os: macos-latest
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
-            archive: macos-app
-            bin: pdf-slapstamp
+            formats: dmg
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.ref }}
+          ref: ${{ needs.resolve.outputs.ref }}
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libgtk-3-dev \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libgl1-mesa-dev \
-            libegl1-mesa-dev
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          extra-packages: patchelf libfuse2
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -169,91 +139,49 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
+      - name: Cache cargo-packager binary
+        id: packager-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-packager
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Package Linux tar.gz archive (binary + desktop entry + icon)
-        if: matrix.archive == 'linux-tar'
+      - name: Package installers with cargo-packager
+        run: >
+          cargo packager --release
+          --target ${{ matrix.target }}
+          --binaries-dir target/${{ matrix.target }}/release
+          --out-dir dist
+          --formats ${{ matrix.formats }}
+
+      - name: Collect distributable installer files
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="stage/pdf-slapstamp-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}"
-          ARCHIVE="pdf-slapstamp-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}.tar.gz"
-          mkdir -p "$STAGE" dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/"
-          cp assets/pdf-slapstamp.desktop assets/icon.svg "$STAGE/"
-          tar -C stage -czf "dist/${ARCHIVE}" "$(basename "$STAGE")"
-
-      - name: Package macOS .app bundle archive (with .icns icon)
-        if: matrix.archive == 'macos-app'
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${{ needs.prepare.outputs.tag }}"
-          VER="${TAG#v}"
-          APP="stage/pdf-slapstamp.app"
-          ICONSET="stage/pdf-slapstamp.iconset"
-          ARCHIVE="pdf-slapstamp-${TAG}-${{ matrix.asset_suffix }}.tar.gz"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$ICONSET" dist
-
-          for sz in 16 32 128 256 512; do
-            sips -z "$sz" "$sz" assets/icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
-            sz2=$((sz * 2))
-            if [ "$sz2" -le 512 ]; then
-              sips -z "$sz2" "$sz2" assets/icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
-            fi
-          done
-          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/pdf-slapstamp.icns"
-
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$APP/Contents/MacOS/pdf-slapstamp"
-          chmod +x "$APP/Contents/MacOS/pdf-slapstamp"
-
-          cat > "$APP/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleName</key><string>PDF SlapStamp</string>
-            <key>CFBundleDisplayName</key><string>PDF SlapStamp</string>
-            <key>CFBundleIdentifier</key><string>io.github.jvenant.pdf-slapstamp</string>
-            <key>CFBundleVersion</key><string>${VER}</string>
-            <key>CFBundleShortVersionString</key><string>${VER}</string>
-            <key>CFBundleExecutable</key><string>pdf-slapstamp</string>
-            <key>CFBundleIconFile</key><string>pdf-slapstamp</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-
-          tar -C stage -czf "dist/${ARCHIVE}" "pdf-slapstamp.app"
-
-      - name: Package Windows zip archive
-        if: matrix.archive == 'win-zip'
-        shell: pwsh
-        run: |
-          $archive = "pdf-slapstamp-${{ needs.prepare.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target\${{ matrix.target }}\release\${{ matrix.bin }}" -DestinationPath "dist\$archive" -Force
+          mkdir -p upload
+          find dist -maxdepth 3 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} upload/ \;
+          ls -lh upload/
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.asset_suffix }}
-          path: dist/*
+          path: upload/*
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
-    needs: [prepare, build]
+    name: Publish Release Assets
+    needs: [resolve, build]
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.ref }}
-
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -269,15 +197,10 @@ jobs:
           mv SHA256SUMS.txt dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
 
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          FLAGS=(--title "pdf-slapstamp ${TAG}" --generate-notes)
-          if [[ "$TAG" == *-* ]]; then
-            FLAGS+=(--prerelease)
-          fi
-          gh release create "$TAG" dist/* "${FLAGS[@]}"
+      - name: Upload installers to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}

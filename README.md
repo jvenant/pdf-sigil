@@ -31,9 +31,9 @@ A fast, pure-Rust desktop app for **cryptographically signing** and **visually s
 
 ## Download
 
-Pre-built binaries for **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **macOS (`aarch64` & `x86_64`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-slapstamp/releases) page alongside `SHA256SUMS.txt`.
+Pre-built installers for **Linux (`x86_64` `.deb` & `.AppImage`)**, **Windows (`x86_64` `.msi` & `.exe`)**, and **macOS (`aarch64` & `x86_64` `.dmg`)** are published on the [GitHub Releases](https://github.com/jvenant/pdf-slapstamp/releases) page alongside `SHA256SUMS.txt`.
 
-> **Unsigned binaries:** macOS and Windows release binaries are not yet notarized or Authenticode-signed. On macOS, run `xattr -dr com.apple.quarantine pdf-slapstamp.app` before first launch; on Windows, click **More info → Run anyway** on the SmartScreen prompt.
+> **Unsigned installers:** macOS and Windows installers are not yet notarized or Authenticode-signed. On macOS, run `xattr -dr com.apple.quarantine "/Applications/PDF SlapStamp.app"` before first launch; on Windows, click **More info → Run anyway** on the SmartScreen prompt.
 
 ## Build from Source
 

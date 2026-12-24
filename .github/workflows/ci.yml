@@ -27,17 +27,9 @@ jobs:
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libgtk-3-dev \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libgl1-mesa-dev \
-            libegl1-mesa-dev \
-            poppler-utils
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          extra-packages: poppler-utils
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -64,17 +56,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libgtk-3-dev \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libgl1-mesa-dev \
-            libegl1-mesa-dev \
-            poppler-utils
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          extra-packages: poppler-utils
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
