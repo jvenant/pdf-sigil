@@ -56,6 +56,8 @@ jobs:
   coverage:
     name: Coverage (ubuntu-latest)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -103,3 +105,33 @@ jobs:
         with:
           name: coverage-lcov
           path: lcov.info
+
+      - name: Update coverage badge on badges branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PCT=$(cargo llvm-cov report --json --summary-only --ignore-filename-regex 'src/(main\.rs|tests/)' \
+            | jq -r '.data[0].totals.lines.percent')
+          ROUNDED=$(printf '%.1f' "$PCT")
+          COLOR=$(awk -v p="$PCT" 'BEGIN {
+            if (p >= 80) print "brightgreen";
+            else if (p >= 70) print "green";
+            else if (p >= 60) print "yellowgreen";
+            else if (p >= 50) print "yellow";
+            else print "red";
+          }')
+          TMP_DIR=$(mktemp -d)
+          jq -n --arg msg "${ROUNDED}%" --arg color "$COLOR" \
+            '{schemaVersion: 1, label: "coverage", message: $msg, color: $color}' > "$TMP_DIR/coverage.json"
+          cat "$TMP_DIR/coverage.json"
+
+          ORIGIN_URL=$(git remote get-url origin)
+          git -C "$TMP_DIR" init -b badges
+          git -C "$TMP_DIR" config user.name "github-actions[bot]"
+          git -C "$TMP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$TMP_DIR" add coverage.json
+          git -C "$TMP_DIR" commit -m "Update coverage badge (${ROUNDED}%)"
+          git -C "$TMP_DIR" remote add origin "$ORIGIN_URL"
+          git -C "$TMP_DIR" -c http.https://github.com/.extraheader="$(git config --get http.https://github.com/.extraheader)" \
+            push --force origin HEAD:refs/heads/badges
