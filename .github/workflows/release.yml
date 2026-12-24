@@ -56,7 +56,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           release-plz release-pr --git-token "$GITHUB_TOKEN"
           OUT=$(release-plz release --git-token "$GITHUB_TOKEN" --output json)
-          TAG=$(printf '%s' "${OUT:-{}}" | jq -r '.releases[0].tag // ""')
+          TAG=""
+          if [ -n "$OUT" ]; then
+            TAG=$(printf '%s' "$OUT" | jq -r '.releases[0].tag // ""')
+          fi
           if [ -n "$TAG" ]; then
             echo "releases_created=true" >> "$GITHUB_OUTPUT"
           else
