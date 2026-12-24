@@ -1,9 +1,11 @@
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use ab_glyph::{FontVec, PxScale};
 use anyhow::{Context, Result};
 use font_kit::family_name::FamilyName;
 use font_kit::properties::Properties;
 use font_kit::source::SystemSource;
-use image::{imageops, Pixel as _, Rgba, RgbaImage};
+use image::{imageops, Rgba, RgbaImage};
+use imageproc::drawing::{draw_filled_rect_mut, draw_hollow_rect_mut, draw_text_mut, text_size};
+use imageproc::rect::Rect;
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -131,7 +133,6 @@ pub fn render_signature_stamp_styled(
 ) -> RgbaImage {
     let w = width_px.max(240);
     let h = height_px.max(90);
-    let mut canvas = RgbaImage::new(w, h);
 
     let opacity = (data.bg_opacity_percent.min(100) as f32) / 100.0;
     let bg_alpha = (opacity * 255.0).round() as u8;
@@ -142,13 +143,7 @@ pub fn render_signature_stamp_styled(
     let accent_color = Rgba([29, 78, 216, 255]);
     let divider_color = Rgba([203, 213, 225, 220]);
 
-    if bg_alpha > 0 {
-        for y in 0..h {
-            for x in 0..w {
-                canvas.put_pixel(x, y, bg_color);
-            }
-        }
-    }
+    let mut canvas = RgbaImage::from_pixel(w, h, bg_color);
 
     // Style 2: SignatureOnly -> Pure handwritten signature (or typed signer name if <none>)
     if style == StampStyle::SignatureOnly {
@@ -184,18 +179,8 @@ pub fn render_signature_stamp_styled(
 
     // Draw outer border (2px) when opacity > 0
     if border_alpha > 0 {
-        let border_thickness = 2;
-        for y in 0..h {
-            for x in 0..w {
-                if x < border_thickness
-                    || x >= w - border_thickness
-                    || y < border_thickness
-                    || y >= h - border_thickness
-                {
-                    canvas.put_pixel(x, y, border_color);
-                }
-            }
-        }
+        draw_hollow_rect_mut(&mut canvas, Rect::at(0, 0).of_size(w, h), border_color);
+        draw_hollow_rect_mut(&mut canvas, Rect::at(1, 1).of_size(w - 2, h - 2), border_color);
     }
 
     let signer_clean = if data.signer_name.trim().is_empty() {
@@ -260,10 +245,8 @@ pub fn render_signature_stamp_styled(
         );
 
         let line_y = sig_h + 2;
-        for x in 14..w.saturating_sub(14) {
-            if line_y < h {
-                canvas.put_pixel(x, line_y, divider_color);
-            }
+        if line_y < h && w > 28 {
+            draw_filled_rect_mut(&mut canvas, Rect::at(14, line_y as i32).of_size(w - 28, 1), divider_color);
         }
 
         if let Some(font) = get_font() {
@@ -284,11 +267,7 @@ pub fn render_signature_stamp_styled(
 
     // Left accent bar (6px) for Full and MetadataOnly styles
     let accent_width = 6.min(w);
-    for y in 0..h {
-        for x in 0..accent_width {
-            canvas.put_pixel(x, y, accent_color);
-        }
-    }
+    draw_filled_rect_mut(&mut canvas, Rect::at(0, 0).of_size(accent_width, h), accent_color);
 
     let text_x = if style == StampStyle::MetadataOnly || handwritten.is_none() {
         accent_width + 14
@@ -309,13 +288,9 @@ pub fn render_signature_stamp_styled(
         );
 
         let div_x = sig_zone_x + sig_zone_w + 6;
-        if div_x < w {
-            for y in 12..h.saturating_sub(12) {
-                canvas.put_pixel(div_x, y, divider_color);
-                if div_x + 1 < w {
-                    canvas.put_pixel(div_x + 1, y, divider_color);
-                }
-            }
+        let div_w = w.saturating_sub(div_x).min(2);
+        if div_w > 0 && h > 24 {
+            draw_filled_rect_mut(&mut canvas, Rect::at(div_x as i32, 12).of_size(div_w, h - 24), divider_color);
         }
         div_x + 12
     };
@@ -422,21 +397,6 @@ fn draw_signature_in_zone(
     }
 }
 
-fn measure_text_width(font: &FontVec, scale: PxScale, text: &str) -> f32 {
-    let scaled_font = font.as_scaled(scale);
-    let mut width = 0.0f32;
-    let mut prev_glyph_id = None;
-    for ch in text.chars() {
-        let glyph_id = scaled_font.glyph_id(ch);
-        if let Some(prev) = prev_glyph_id {
-            width += scaled_font.kern(prev, glyph_id);
-        }
-        prev_glyph_id = Some(glyph_id);
-        width += scaled_font.h_advance(glyph_id);
-    }
-    width
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_text_line(
     canvas: &mut RgbaImage,
@@ -448,74 +408,39 @@ fn draw_text_line(
     text: &str,
     color: Rgba<u8>,
 ) {
-    let orig_ascent = font.as_scaled(scale).ascent();
-    let measured_w = measure_text_width(font, scale, text);
-    let fitted_scale = if max_width > 0 && measured_w > (max_width as f32) {
-        let ratio = (max_width as f32) / measured_w;
+    let (measured_w, orig_h) = text_size(scale, font, text);
+    let fitted_scale = if max_width > 0 && measured_w > max_width {
+        let ratio = (max_width as f32) / (measured_w as f32);
         PxScale::from((scale.x * ratio).max(10.0))
     } else {
         scale
     };
-
-    let scaled_font = font.as_scaled(fitted_scale);
-    let ascent = scaled_font.ascent();
-    let y_offset = ((orig_ascent - ascent) * 0.5).max(0.0);
-    let mut caret_x = start_x as f32;
-    let baseline_y = (start_y as f32) + y_offset + ascent;
-    let limit_x = (start_x + max_width) as f32;
-    let mut prev_glyph_id = None;
-
-    for ch in text.chars() {
-        let glyph_id = scaled_font.glyph_id(ch);
-        if let Some(prev) = prev_glyph_id {
-            caret_x += scaled_font.kern(prev, glyph_id);
-        }
-        prev_glyph_id = Some(glyph_id);
-
-        let advance = scaled_font.h_advance(glyph_id);
-        if caret_x + advance > limit_x + 0.5 {
-            break;
-        }
-
-        let glyph =
-            glyph_id.with_scale_and_position(fitted_scale, ab_glyph::point(caret_x, baseline_y));
-        if let Some(outlined) = scaled_font.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|gx, gy, coverage| {
-                let px = bounds.min.x as i32 + gx as i32;
-                let py = bounds.min.y as i32 + gy as i32;
-                if px >= 0 && py >= 0 && (px as u32) < canvas.width() && (py as u32) < canvas.height() {
-                    let alpha = (coverage * (color.0[3] as f32)).round().clamp(0.0, 255.0) as u8;
-                    if alpha > 0 {
-                        canvas
-                            .get_pixel_mut(px as u32, py as u32)
-                            .blend(&Rgba([color.0[0], color.0[1], color.0[2], alpha]));
-                    }
-                }
-            });
-        }
-
-        caret_x += advance;
-    }
+    let (_, fitted_h) = text_size(fitted_scale, font, text);
+    let y_offset = orig_h.saturating_sub(fitted_h) / 2;
+    draw_text_mut(
+        canvas,
+        color,
+        start_x as i32,
+        (start_y + y_offset) as i32,
+        fitted_scale,
+        font,
+        text,
+    );
 }
 
 /// Composites the stamp over a subtle checkerboard pattern for the GUI preview
 /// so the user can visually see the background transparency level.
 pub fn composite_over_checkerboard(stamp: &RgbaImage) -> RgbaImage {
-    let w = stamp.width();
-    let h = stamp.height();
-    let mut out = RgbaImage::new(w, h);
     let tile = 14u32;
     let light = Rgba([255, 255, 255, 255]);
     let dark = Rgba([232, 236, 242, 255]);
-
-    for y in 0..h {
-        for x in 0..w {
-            let is_dark = ((x / tile) + (y / tile)) % 2 == 1;
-            out.put_pixel(x, y, if is_dark { dark } else { light });
+    let mut out = RgbaImage::from_fn(stamp.width(), stamp.height(), |x, y| {
+        if ((x / tile) + (y / tile)) % 2 == 1 {
+            dark
+        } else {
+            light
         }
-    }
-
+    });
     imageops::overlay(&mut out, stamp, 0, 0);
     out
 }
