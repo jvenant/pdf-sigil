@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use font_kit::family_name::FamilyName;
 use font_kit::properties::Properties;
 use font_kit::source::SystemSource;
-use image::{imageops, Rgba, RgbaImage};
+use image::{imageops, Pixel as _, Rgba, RgbaImage};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -415,7 +415,7 @@ fn draw_signature_in_zone(
             let offset_x = zone_x + (zone_w.saturating_sub(target_w)) / 2;
             let offset_y = zone_y + (zone_h.saturating_sub(target_h)) / 2;
 
-            alpha_blend(canvas, &resized, offset_x, offset_y);
+            imageops::overlay(canvas, &resized, offset_x as i64, offset_y as i64);
         }
     } else {
         // <none> selected: no signature image or cursive placeholder drawn
@@ -487,12 +487,9 @@ fn draw_text_line(
                 if px >= 0 && py >= 0 && (px as u32) < canvas.width() && (py as u32) < canvas.height() {
                     let alpha = (coverage * (color.0[3] as f32)).round().clamp(0.0, 255.0) as u8;
                     if alpha > 0 {
-                        blend_pixel(
-                            canvas,
-                            px as u32,
-                            py as u32,
-                            Rgba([color.0[0], color.0[1], color.0[2], alpha]),
-                        );
+                        canvas
+                            .get_pixel_mut(px as u32, py as u32)
+                            .blend(&Rgba([color.0[0], color.0[1], color.0[2], alpha]));
                     }
                 }
             });
@@ -500,50 +497,6 @@ fn draw_text_line(
 
         caret_x += advance;
     }
-}
-
-fn alpha_blend(dst: &mut RgbaImage, src: &RgbaImage, offset_x: u32, offset_y: u32) {
-    for sy in 0..src.height() {
-        let dy = offset_y + sy;
-        if dy >= dst.height() {
-            break;
-        }
-        for sx in 0..src.width() {
-            let dx = offset_x + sx;
-            if dx >= dst.width() {
-                break;
-            }
-            let sp = *src.get_pixel(sx, sy);
-            if sp.0[3] > 0 {
-                blend_pixel(dst, dx, dy, sp);
-            }
-        }
-    }
-}
-
-fn blend_pixel(dst: &mut RgbaImage, x: u32, y: u32, src: Rgba<u8>) {
-    let dp = *dst.get_pixel(x, y);
-    let sa = (src.0[3] as f32) / 255.0;
-    let da = (dp.0[3] as f32) / 255.0;
-    let out_a = sa + da * (1.0 - sa);
-    if out_a <= 0.0 {
-        return;
-    }
-
-    let r = ((src.0[0] as f32) * sa + (dp.0[0] as f32) * da * (1.0 - sa)) / out_a;
-    let g = ((src.0[1] as f32) * sa + (dp.0[1] as f32) * da * (1.0 - sa)) / out_a;
-    let b = ((src.0[2] as f32) * sa + (dp.0[2] as f32) * da * (1.0 - sa)) / out_a;
-
-    dst.put_pixel(
-        x,
-        y,
-        Rgba([
-            r.round().clamp(0.0, 255.0) as u8,
-            g.round().clamp(0.0, 255.0) as u8,
-            b.round().clamp(0.0, 255.0) as u8,
-            (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
-        ]),
-    );
 }
 
 /// Composites the stamp over a subtle checkerboard pattern for the GUI preview
@@ -563,6 +516,6 @@ pub fn composite_over_checkerboard(stamp: &RgbaImage) -> RgbaImage {
         }
     }
 
-    alpha_blend(&mut out, stamp, 0, 0);
+    imageops::overlay(&mut out, stamp, 0, 0);
     out
 }
