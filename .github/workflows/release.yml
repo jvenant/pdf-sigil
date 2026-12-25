@@ -180,13 +180,26 @@ jobs:
           --out-dir dist
           --formats ${{ matrix.formats }}
 
-      - name: Collect distributable installer files
+      - name: Collect distributable installer files and standalone binary archives
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p upload
           find dist -maxdepth 3 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} upload/ \;
+          TAG="${{ needs.resolve.outputs.tag }}"
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            tar -C "target/${{ matrix.target }}/release" -czf "upload/pdf-slapstamp-${TAG}-${{ matrix.asset_suffix }}.tar.gz" pdf-slapstamp
+          fi
           ls -lh upload/
+
+      - name: Create standalone Windows portable zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.resolve.outputs.tag }}"
+          $archive = "upload\pdf-slapstamp-$tag-${{ matrix.asset_suffix }}.zip"
+          Compress-Archive -Path "target\${{ matrix.target }}\release\pdf-slapstamp.exe" -DestinationPath $archive -Force
+          Get-ChildItem upload
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v7
