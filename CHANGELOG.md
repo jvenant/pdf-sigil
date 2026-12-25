@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/jvenant/pdf-slapstamp/compare/v0.2.3...v0.2.4) - 2026-12-25
+
+### Added
+
+- *(release)* include standalone binary tar.gz/zip archives alongside installers
+
 ## [0.2.3](https://github.com/jvenant/pdf-slapstamp/compare/v0.2.2...v0.2.3) - 2026-12-24
 
 ### Fixed
