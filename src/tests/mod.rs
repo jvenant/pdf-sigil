@@ -1,3 +1,4 @@
+mod screenshots;
 mod security;
 mod settings;
 mod signing;
